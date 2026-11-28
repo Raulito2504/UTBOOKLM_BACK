@@ -6,6 +6,8 @@ __pycache__/
 # Entorno virtual
 .venv/
 venv/
+docs/
+storage/
 
 # Entorno
 .env
