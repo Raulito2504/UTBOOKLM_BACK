@@ -80,6 +80,29 @@ async def list_documents_by_organization(
     return list(result.scalars().all())
 
 
+async def list_documents_by_ids(
+    db: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    document_ids: list[uuid.UUID],
+) -> list[Document]:
+    if not document_ids:
+        return []
+
+    result = await db.execute(
+        select(Document).where(
+            Document.organization_id == organization_id,
+            Document.id.in_(document_ids),
+        ),
+    )
+    documents_by_id = {document.id: document for document in result.scalars().all()}
+    return [
+        documents_by_id[document_id]
+        for document_id in document_ids
+        if document_id in documents_by_id
+    ]
+
+
 async def count_documents_by_organization(
     db: AsyncSession,
     *,
@@ -183,6 +206,17 @@ async def list_document_chunks(
         statement = statement.limit(limit).offset(offset)
     result = await db.execute(statement)
     return list(result.scalars().all())
+
+
+async def update_document_chunk_vector_id(
+    db: AsyncSession,
+    *,
+    chunk: DocumentChunk,
+    vector_id: str,
+) -> DocumentChunk:
+    chunk.vector_id = vector_id
+    await db.flush()
+    return chunk
 
 
 async def delete_document_chunks(
