@@ -59,27 +59,11 @@ def test_app_imports_with_routers() -> None:
     )
     assert "/api/v1/notebooks/{notebook_id}/messages" in paths
     assert "/api/v1/docs/health" in paths
-    assert "/api/v1/docs" in paths
-    assert "post" in module.app.openapi()["paths"]["/api/v1/docs"]
-    assert "get" in module.app.openapi()["paths"]["/api/v1/docs"]
-    assert "/api/v1/docs/{document_id}" in paths
-    assert "patch" in module.app.openapi()["paths"]["/api/v1/docs/{document_id}"]
-    assert "delete" in module.app.openapi()["paths"]["/api/v1/docs/{document_id}"]
-    assert "/api/v1/docs/{document_id}/chunks" in paths
-    assert "post" in module.app.openapi()["paths"]["/api/v1/docs/{document_id}/chunks"]
-    assert "/api/v1/docs/{document_id}/ingestion-jobs" in paths
-    assert (
-        "post"
-        in module.app.openapi()["paths"][
-            "/api/v1/docs/{document_id}/ingestion-jobs"
-        ]
-    )
-    assert (
-        "get"
-        in module.app.openapi()["paths"][
-            "/api/v1/docs/{document_id}/ingestion-jobs"
-        ]
-    )
+    assert "post" in module.app.openapi()["paths"]["/api/v1/docs/upload"]
+    assert "get" in module.app.openapi()["paths"]["/api/v1/docs/"]
+    assert "get" in module.app.openapi()["paths"]["/api/v1/docs/{doc_id}"]
+    assert "delete" in module.app.openapi()["paths"]["/api/v1/docs/{doc_id}"]
+    assert "get" in module.app.openapi()["paths"]["/api/v1/docs/{doc_id}/status"]
     assert "/api/v1/rag/health" in paths
     assert "/api/v1/rag/chats" in paths
     assert "post" in module.app.openapi()["paths"]["/api/v1/rag/chats"]
