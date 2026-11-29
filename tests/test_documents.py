@@ -6,7 +6,8 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from src.api.v1.dependencies import get_current_user
+from src.api.v1 import dependencies
+from src.core.exceptions import AppError
 from src.models import DocumentStatus, JobStatus
 from src.modules.documents import repository, router, service
 from src.modules.documents.storage import validate_upload_file
@@ -37,6 +38,7 @@ def job_factory(document_id, **overrides):
         "id": uuid4(),
         "document_id": document_id,
         "status": JobStatus.PENDING,
+        "storage_backend": "local",
         "error_message": None,
         "created_at": datetime.now(UTC),
     }
@@ -44,9 +46,12 @@ def job_factory(document_id, **overrides):
     return SimpleNamespace(**data)
 
 
-def test_documents_endpoints_require_auth() -> None:
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(get_current_user(SimpleNamespace(), None))
+def test_documents_endpoints_require_auth(monkeypatch) -> None:
+    settings = SimpleNamespace(auth_enabled=True)
+    monkeypatch.setattr(dependencies, "get_settings", lambda: settings)
+
+    with pytest.raises(AppError) as exc:
+        asyncio.run(dependencies.get_current_user(SimpleNamespace(), None))
 
     assert exc.value.status_code == 401
 
