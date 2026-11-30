@@ -11,6 +11,7 @@ from src.modules.rooms.schemas import (
     RoomCreateRequest,
     RoomListResponse,
     RoomResponse,
+    RoomUpdateRequest,
 )
 from src.modules.rooms.ws import RoomConnectionManager, manager
 
@@ -116,6 +117,23 @@ async def join_room(
     )
 
 
+async def update_room(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+    request: RoomUpdateRequest,
+) -> RoomResponse:
+    visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
+    ensure_owner(visible, current_user, action="update")
+    changes = request.model_dump(exclude_unset=True)
+    if changes:
+        await repository.update_room(db, room=visible.room, changes=changes)
+        await db.commit()
+    member_count = await repository.count_members(db, room_id=room_id)
+    return build_room_response(visible.room, member_count=member_count, role=RoomRole.OWNER)
+
+
 async def delete_room(
     db: AsyncSession,
     *,
@@ -123,12 +141,7 @@ async def delete_room(
     room_id: uuid.UUID,
 ) -> None:
     visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
-    if not is_owner(visible, current_user):
-        raise AppError(
-            status_code=status.HTTP_403_FORBIDDEN,
-            error_code="room_forbidden",
-            message="Only the room owner can delete it",
-        )
+    ensure_owner(visible, current_user, action="delete")
     await repository.delete_room(db, room=visible.room)
     await db.commit()
 
@@ -154,6 +167,15 @@ async def load_visible_room(
     if room.visibility == RoomVisibility.PRIVATE and membership is None:
         raise room_not_found()
     return VisibleRoom(room=room, membership=membership)
+
+
+def ensure_owner(visible: VisibleRoom, current_user: User, *, action: str) -> None:
+    if not is_owner(visible, current_user):
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            error_code="room_forbidden",
+            message=f"Only the room owner can {action} it",
+        )
 
 
 def is_owner(visible: VisibleRoom, current_user: User) -> bool:

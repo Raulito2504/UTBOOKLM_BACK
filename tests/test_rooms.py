@@ -66,6 +66,7 @@ class FakeRoomRepository:
         self.created_rooms = []
         self.added_members = []
         self.deleted_rooms = []
+        self.updated_rooms = []
 
     def install(self, monkeypatch) -> None:
         for name in (
@@ -75,6 +76,7 @@ class FakeRoomRepository:
             "count_members",
             "create_room",
             "add_member",
+            "update_room",
             "delete_room",
         ):
             monkeypatch.setattr(repository, name, getattr(self, name))
@@ -104,6 +106,12 @@ class FakeRoomRepository:
 
     async def delete_room(self, db, *, room):
         self.deleted_rooms.append(room)
+
+    async def update_room(self, db, *, room, changes):
+        self.updated_rooms.append({"room": room, "changes": changes})
+        for field, value in changes.items():
+            setattr(room, field, value)
+        return room
 
 
 @pytest.fixture
@@ -144,6 +152,7 @@ def assert_nothing_written(fake_repository, db) -> None:
     assert fake_repository.created_rooms == []
     assert fake_repository.added_members == []
     assert fake_repository.deleted_rooms == []
+    assert fake_repository.updated_rooms == []
     assert db.commit_count == 0
 
 
@@ -369,12 +378,22 @@ def arrange_private_room_without_membership(fake_repository) -> None:
     fake_repository.membership = None
 
 
-@pytest.mark.parametrize("action", ["get_room", "join_room", "delete_room"])
-@pytest.mark.parametrize(
+def action_keywords(action, *, current_user, room_id) -> dict:
+    keywords = {"current_user": current_user, "room_id": room_id}
+    if action == "update_room":
+        keywords["request"] = schemas.RoomUpdateRequest(name="Renamed")
+    return keywords
+
+
+hidden_room_arrangements = pytest.mark.parametrize(
     "arrange_hidden_room",
     [arrange_missing_room, arrange_private_room_without_membership],
     ids=["missing_or_other_organization", "private_non_member"],
 )
+
+
+@pytest.mark.parametrize("action", ["get_room", "join_room", "delete_room", "update_room"])
+@hidden_room_arrangements
 def test_s6_hidden_room_responds_not_found(
     action,
     arrange_hidden_room,
@@ -384,9 +403,10 @@ def test_s6_hidden_room_responds_not_found(
 ) -> None:
     arrange_hidden_room(fake_repository)
     operation = getattr(service, action)
+    keywords = action_keywords(action, current_user=user, room_id=uuid4())
 
     with pytest.raises(AppError) as error:
-        asyncio.run(operation(db, current_user=user, room_id=uuid4()))
+        asyncio.run(operation(db, **keywords))
 
     assert error.value.status_code == 404
     assert_nothing_written(fake_repository, db)
@@ -519,6 +539,281 @@ def test_s9_non_owner_cannot_delete_room(
     assert_nothing_written(fake_repository, db)
 
 
+# --- S11: update (owner, partial changes) ----------------------------------
+
+
+owner_variants = pytest.mark.parametrize(
+    ("owner_is_current_user", "membership_role"),
+    [(False, RoomRole.OWNER), (True, None)],
+    ids=["owner_membership", "room_owner_user_id"],
+)
+
+
+def arrange_owned_room(
+    fake_repository,
+    user,
+    *,
+    owner_is_current_user,
+    membership_role,
+    **room_overrides,
+) -> None:
+    owner_user_id = user.id if owner_is_current_user else uuid4()
+    fake_repository.room = room_factory(owner_user_id=owner_user_id, **room_overrides)
+    if membership_role is not None:
+        fake_repository.membership = membership_factory(role=membership_role)
+
+
+@owner_variants
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": "Linear algebra"},
+        {"description": "Office hours"},
+        {"description": None},
+        {"visibility": RoomVisibility.PRIVATE},
+        {
+            "name": "Linear algebra",
+            "description": "Office hours",
+            "visibility": RoomVisibility.PRIVATE,
+        },
+    ],
+    ids=["name", "description", "cleared_description", "visibility", "all_fields"],
+)
+def test_s11_owner_updates_only_the_sent_fields(
+    changes,
+    owner_is_current_user,
+    membership_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    arrange_owned_room(
+        fake_repository,
+        user,
+        owner_is_current_user=owner_is_current_user,
+        membership_role=membership_role,
+    )
+    fake_repository.member_count = 7
+    expected_room = room_factory(**{**vars(fake_repository.room), **changes})
+    request = schemas.RoomUpdateRequest(**changes)
+
+    response = asyncio.run(
+        service.update_room(
+            db,
+            current_user=user,
+            room_id=fake_repository.room.id,
+            request=request,
+        ),
+    )
+
+    assert response == expected_response(expected_room, member_count=7, role=RoomRole.OWNER)
+    assert response.is_member is True
+    assert db.commit_count == 1
+
+
+@owner_variants
+def test_s11_update_passes_only_the_sent_fields_to_the_repository(
+    owner_is_current_user,
+    membership_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    arrange_owned_room(
+        fake_repository,
+        user,
+        owner_is_current_user=owner_is_current_user,
+        membership_role=membership_role,
+    )
+    request = schemas.RoomUpdateRequest(name="Linear algebra", description="Office hours")
+
+    asyncio.run(
+        service.update_room(
+            db,
+            current_user=user,
+            room_id=fake_repository.room.id,
+            request=request,
+        ),
+    )
+
+    assert fake_repository.updated_rooms == [
+        {
+            "room": fake_repository.room,
+            "changes": {"name": "Linear algebra", "description": "Office hours"},
+        },
+    ]
+
+
+# --- S12: update request validation ----------------------------------------
+
+
+@pytest.mark.parametrize("blank_name", ["", "   "])
+def test_s12_update_request_rejects_blank_name(blank_name) -> None:
+    with pytest.raises(ValidationError):
+        schemas.RoomUpdateRequest(name=blank_name)
+
+
+def test_s12_update_request_rejects_null_name() -> None:
+    with pytest.raises(ValidationError):
+        schemas.RoomUpdateRequest(name=None)
+
+
+def test_s12_update_request_rejects_name_over_255_characters() -> None:
+    with pytest.raises(ValidationError):
+        schemas.RoomUpdateRequest(name="a" * 256)
+
+
+def test_s12_update_request_accepts_name_of_255_characters() -> None:
+    request = schemas.RoomUpdateRequest(name="a" * 255)
+
+    assert len(request.name) == 255
+
+
+def test_s12_update_request_strips_surrounding_whitespace_from_name() -> None:
+    request = schemas.RoomUpdateRequest(name="  Study group  ")
+
+    assert request.name == "Study group"
+
+
+def test_s12_update_request_rejects_unknown_fields() -> None:
+    with pytest.raises(ValidationError):
+        schemas.RoomUpdateRequest(max_members=5)
+
+
+@pytest.mark.parametrize("empty_description", ["", "   ", None])
+def test_s12_update_request_stores_empty_description_as_none(empty_description) -> None:
+    request = schemas.RoomUpdateRequest(description=empty_description)
+
+    assert request.description is None
+    assert request.model_dump(exclude_unset=True) == {"description": None}
+
+
+def test_s12_update_request_dumps_only_the_sent_fields() -> None:
+    request = schemas.RoomUpdateRequest(name="Study group")
+
+    assert request.model_dump(exclude_unset=True) == {"name": "Study group"}
+
+
+# --- S13: update without changes -------------------------------------------
+
+
+@owner_variants
+def test_s13_empty_update_returns_unchanged_room_without_writing(
+    owner_is_current_user,
+    membership_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    arrange_owned_room(
+        fake_repository,
+        user,
+        owner_is_current_user=owner_is_current_user,
+        membership_role=membership_role,
+    )
+    fake_repository.member_count = 4
+
+    response = asyncio.run(
+        service.update_room(
+            db,
+            current_user=user,
+            room_id=fake_repository.room.id,
+            request=schemas.RoomUpdateRequest(),
+        ),
+    )
+
+    expected = expected_response(fake_repository.room, member_count=4, role=RoomRole.OWNER)
+    assert response == expected
+    assert_nothing_written(fake_repository, db)
+
+
+# --- S14: update a hidden room ---------------------------------------------
+
+
+@hidden_room_arrangements
+def test_s14_update_hidden_room_reports_room_not_found(
+    arrange_hidden_room,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    arrange_hidden_room(fake_repository)
+    keywords = action_keywords("update_room", current_user=user, room_id=uuid4())
+
+    with pytest.raises(AppError) as error:
+        asyncio.run(service.update_room(db, **keywords))
+
+    assert error.value.status_code == 404
+    assert error.value.error_code == "room_not_found"
+    assert_nothing_written(fake_repository, db)
+
+
+# --- S15: update by a member that is not the owner -------------------------
+
+
+@pytest.mark.parametrize(
+    "membership_role",
+    [RoomRole.READER, RoomRole.EDITOR],
+    ids=["reader", "editor"],
+)
+def test_s15_non_owner_member_cannot_update_room(
+    membership_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    fake_repository.room = room_factory(visibility=RoomVisibility.PUBLIC)
+    fake_repository.membership = membership_factory(role=membership_role)
+
+    with pytest.raises(AppError) as error:
+        asyncio.run(
+            service.update_room(
+                db,
+                current_user=user,
+                room_id=fake_repository.room.id,
+                request=schemas.RoomUpdateRequest(name="Hijacked"),
+            ),
+        )
+
+    assert error.value.status_code == 403
+    assert error.value.error_code == "room_forbidden"
+    assert_nothing_written(fake_repository, db)
+
+
+# --- S16: owner makes a public room private --------------------------------
+
+
+@owner_variants
+def test_s16_owner_makes_public_room_private_keeping_memberships(
+    owner_is_current_user,
+    membership_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    arrange_owned_room(
+        fake_repository,
+        user,
+        owner_is_current_user=owner_is_current_user,
+        membership_role=membership_role,
+        visibility=RoomVisibility.PUBLIC,
+    )
+
+    response = asyncio.run(
+        service.update_room(
+            db,
+            current_user=user,
+            room_id=fake_repository.room.id,
+            request=schemas.RoomUpdateRequest(visibility=RoomVisibility.PRIVATE),
+        ),
+    )
+
+    assert response.visibility == RoomVisibility.PRIVATE
+    assert response.role == RoomRole.OWNER
+    assert fake_repository.added_members == []
+    assert fake_repository.deleted_rooms == []
+
+
 # --- S10: router delegates to the service ----------------------------------
 
 
@@ -529,6 +824,12 @@ class EndpointRun(NamedTuple):
     service_calls: list
     service_result: object
     returned: object
+
+
+def request_for(endpoint_name):
+    if endpoint_name == "update_room":
+        return schemas.RoomUpdateRequest(name="Renamed")
+    return schemas.RoomCreateRequest(name="Calculus")
 
 
 def run_endpoint(monkeypatch, endpoint_name, argument_names) -> EndpointRun:
@@ -543,7 +844,7 @@ def run_endpoint(monkeypatch, endpoint_name, argument_names) -> EndpointRun:
     db = FakeDb()
     user = user_factory()
     arguments = {
-        "request": schemas.RoomCreateRequest(name="Calculus"),
+        "request": request_for(endpoint_name),
         "room_id": uuid4(),
     }
     endpoint_arguments = [arguments[name] for name in argument_names]
@@ -561,6 +862,7 @@ def run_endpoint(monkeypatch, endpoint_name, argument_names) -> EndpointRun:
         ("create_room", ("request",)),
         ("get_room", ("room_id",)),
         ("join_room", ("room_id",)),
+        ("update_room", ("room_id", "request")),
     ],
 )
 def test_s10_router_delegates_and_returns_service_result(
@@ -606,3 +908,12 @@ def test_s10_router_exposes_join_as_post_on_room_id() -> None:
 
     assert route.methods == {"POST"}
     assert route.path.endswith("/{room_id}/join")
+
+
+def test_s10_router_exposes_update_as_patch_on_room_id() -> None:
+    route = registered_routes_by_endpoint_name()["update_room"]
+
+    assert route.methods == {"PATCH"}
+    assert route.path.endswith("/{room_id}")
+    assert route.status_code in (None, 200)
+    assert route.response_model is schemas.RoomResponse
