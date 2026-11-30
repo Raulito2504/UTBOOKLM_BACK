@@ -1,5 +1,187 @@
+import uuid
+from dataclasses import dataclass
+
+from fastapi import status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.core.exceptions import AppError
+from src.models import RoomMember, RoomRole, RoomVisibility, StudyRoom, User
+from src.modules.rooms import repository
+from src.modules.rooms.schemas import (
+    RoomCreateRequest,
+    RoomListResponse,
+    RoomResponse,
+)
 from src.modules.rooms.ws import RoomConnectionManager, manager
+
+# Provisional global cap. If per-room limits are needed, add a `max_members`
+# column to study_rooms (Alembic migration, default 20).
+MAX_ROOM_MEMBERS = 20
+
+
+@dataclass(frozen=True)
+class VisibleRoom:
+    room: StudyRoom
+    membership: RoomMember | None
+
+    @property
+    def role(self) -> RoomRole | None:
+        return self.membership.role if self.membership else None
 
 
 def get_room_manager() -> RoomConnectionManager:
     return manager
+
+
+async def list_rooms(db: AsyncSession, *, current_user: User) -> RoomListResponse:
+    summaries = await repository.list_visible_rooms(
+        db,
+        organization_id=current_user.organization_id,
+        user_id=current_user.id,
+    )
+    items = [
+        build_room_response(
+            summary.room,
+            member_count=summary.member_count,
+            role=summary.role,
+        )
+        for summary in summaries
+    ]
+    return RoomListResponse(items=items, total=len(items))
+
+
+async def create_room(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    request: RoomCreateRequest,
+) -> RoomResponse:
+    room = await repository.create_room(
+        db,
+        organization_id=current_user.organization_id,
+        owner_user_id=current_user.id,
+        name=request.name,
+        description=request.description,
+        visibility=request.visibility,
+    )
+    await repository.add_member(
+        db,
+        room_id=room.id,
+        user_id=current_user.id,
+        role=RoomRole.OWNER,
+    )
+    member_count = await repository.count_members(db, room_id=room.id)
+    await db.commit()
+    return build_room_response(room, member_count=member_count, role=RoomRole.OWNER)
+
+
+async def get_room(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+) -> RoomResponse:
+    visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
+    member_count = await repository.count_members(db, room_id=room_id)
+    return build_room_response(visible.room, member_count=member_count, role=visible.role)
+
+
+async def join_room(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+) -> RoomResponse:
+    visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
+    member_count = await repository.count_members(db, room_id=room_id)
+    if visible.membership is not None:
+        return build_room_response(visible.room, member_count=member_count, role=visible.role)
+    if member_count >= MAX_ROOM_MEMBERS:
+        raise AppError(
+            status_code=status.HTTP_409_CONFLICT,
+            error_code="room_full",
+            message="Room has reached its member limit",
+        )
+    await repository.add_member(
+        db,
+        room_id=room_id,
+        user_id=current_user.id,
+        role=RoomRole.READER,
+    )
+    await db.commit()
+    return build_room_response(
+        visible.room,
+        member_count=member_count + 1,
+        role=RoomRole.READER,
+    )
+
+
+async def delete_room(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+) -> None:
+    visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
+    if not is_owner(visible, current_user):
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            error_code="room_forbidden",
+            message="Only the room owner can delete it",
+        )
+    await repository.delete_room(db, room=visible.room)
+    await db.commit()
+
+
+async def load_visible_room(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+) -> VisibleRoom:
+    room = await repository.get_room(
+        db,
+        room_id=room_id,
+        organization_id=current_user.organization_id,
+    )
+    if room is None:
+        raise room_not_found()
+    membership = await repository.get_membership(
+        db,
+        room_id=room_id,
+        user_id=current_user.id,
+    )
+    if room.visibility == RoomVisibility.PRIVATE and membership is None:
+        raise room_not_found()
+    return VisibleRoom(room=room, membership=membership)
+
+
+def is_owner(visible: VisibleRoom, current_user: User) -> bool:
+    return visible.role == RoomRole.OWNER or visible.room.owner_user_id == current_user.id
+
+
+def build_room_response(
+    room: StudyRoom,
+    *,
+    member_count: int,
+    role: RoomRole | None,
+) -> RoomResponse:
+    return RoomResponse(
+        id=room.id,
+        name=room.name,
+        description=room.description or "",
+        visibility=room.visibility,
+        member_count=member_count,
+        max_members=MAX_ROOM_MEMBERS,
+        role=role,
+        is_member=role is not None,
+        created_at=room.created_at,
+    )
+
+
+def room_not_found() -> AppError:
+    return AppError(
+        status_code=status.HTTP_404_NOT_FOUND,
+        error_code="room_not_found",
+        message="Room not found",
+    )
