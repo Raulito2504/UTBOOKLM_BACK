@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     celery_result_backend: str | None = Field(None, alias="CELERY_RESULT_BACKEND")
 
     chroma_persist_dir: str = Field("storage/chroma", alias="CHROMA_PERSIST_DIR")
+    chroma_host: str | None = Field(None, alias="CHROMA_HOST")
+    chroma_port: int = Field(8001, alias="CHROMA_PORT")
     vector_store_provider: str = Field("chroma", alias="VECTOR_STORE_PROVIDER")
     embedding_provider: str = Field("fake", alias="EMBEDDING_PROVIDER")
     embedding_model: str = Field("text-embedding-3-small", alias="EMBEDDING_MODEL")
@@ -112,6 +114,10 @@ class Settings(BaseSettings):
     frontend_password_reset_url: str = Field(
         "http://localhost:3000/reset-password",
         alias="FRONTEND_PASSWORD_RESET_URL",
+    )
+    frontend_register_url: str = Field(
+        "http://localhost:3000/register",
+        alias="FRONTEND_REGISTER_URL",
     )
     brevo_api_key: str | None = Field(None, alias="BREVO_API_KEY")
 

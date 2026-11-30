@@ -48,8 +48,10 @@ def test_disabled_email_sender_rejects_incomplete_message() -> None:
     assert sent is False
 
 
-def test_build_password_reset_url_adds_token() -> None:
-    reset_url = service.build_password_reset_url(
+def test_build_url_with_token_adds_token() -> None:
+    from src.core import urls
+
+    reset_url = urls.build_url_with_token(
         "http://localhost:3000/reset-password?source=email",
         "reset-token",
     )

@@ -1,12 +1,13 @@
 from datetime import UTC, datetime, timedelta
 import logging
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import uuid
 
+from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import get_settings
+from src.core.exceptions import AppError
 from src.core.security import (
     create_access_token,
     generate_secure_token,
@@ -14,9 +15,12 @@ from src.core.security import (
     hash_token,
     verify_password,
 )
+from src.core.urls import build_url_with_token
 from src.infrastructure.email.sender import EmailMessage, get_email_sender
 from src.models import PasswordResetToken, RefreshToken, User
 from src.modules.auth import repository
+from src.modules.organizations import repository as organization_repository
+from src.modules.organizations import service as organization_service
 
 
 logger = logging.getLogger(__name__)
@@ -55,47 +59,97 @@ def organization_slug(name: str) -> str:
     return slug or uuid.uuid4().hex
 
 
-def build_password_reset_url(base_url: str, token: str) -> str:
-    parts = urlsplit(base_url)
-    query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    query["token"] = token
-    return urlunsplit(
-        (
-            parts.scheme,
-            parts.netloc,
-            parts.path,
-            urlencode(query),
-            parts.fragment,
-        )
-    )
-
-
 async def register_user(
     db: AsyncSession,
     *,
     email: str,
     password: str,
     name: str,
-    organization_name: str,
+    organization_name: str | None = None,
+    invitation_token: str | None = None,
 ) -> User:
     normalized_email = email.lower()
     existing_user = await repository.get_user_by_email(db, email=normalized_email)
     if existing_user is not None:
         raise EmailAlreadyRegisteredError
 
+    password_hash = hash_password(password)
+    if invitation_token is not None:
+        return await register_with_invitation(
+            db,
+            email=normalized_email,
+            password_hash=password_hash,
+            name=name,
+            invitation_token=invitation_token,
+        )
+    return await register_in_new_organization(
+        db,
+        email=normalized_email,
+        password_hash=password_hash,
+        name=name,
+        organization_name=organization_name,
+    )
+
+
+async def register_with_invitation(
+    db: AsyncSession,
+    *,
+    email: str,
+    password_hash: str,
+    name: str,
+    invitation_token: str,
+) -> User:
+    invitation = await organization_service.load_pending_invitation(
+        db,
+        token=invitation_token,
+    )
+    if invitation.email != email:
+        raise invitation_email_mismatch_error()
+
+    user = await repository.create_user(
+        db,
+        organization_id=invitation.organization_id,
+        email=email,
+        password_hash=password_hash,
+        name=name,
+        role=invitation.role,
+    )
+    await organization_repository.mark_invitation_accepted(
+        db,
+        invitation=invitation,
+        accepted_at=datetime.now(UTC),
+    )
+    return user
+
+
+async def register_in_new_organization(
+    db: AsyncSession,
+    *,
+    email: str,
+    password_hash: str,
+    name: str,
+    organization_name: str,
+) -> User:
     organization = await repository.create_organization(
         db,
         name=organization_name,
         slug=f"{organization_slug(organization_name)}-{uuid.uuid4().hex[:8]}",
     )
-    user = await repository.create_user(
+    return await repository.create_user(
         db,
         organization_id=organization.id,
-        email=normalized_email,
-        password_hash=hash_password(password),
+        email=email,
+        password_hash=password_hash,
         name=name,
     )
-    return user
+
+
+def invitation_email_mismatch_error() -> AppError:
+    return AppError(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        error_code="invitation_email_mismatch",
+        message="Email does not match the invitation",
+    )
 
 
 async def authenticate_user(
@@ -198,7 +252,7 @@ async def request_password_reset(
     )
 
     sender = get_email_sender()
-    reset_url = build_password_reset_url(settings.frontend_password_reset_url, token)
+    reset_url = build_url_with_token(settings.frontend_password_reset_url, token)
     email_sent = await sender.send(
         EmailMessage(
             to=user.email,

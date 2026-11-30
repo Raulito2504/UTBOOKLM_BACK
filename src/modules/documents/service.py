@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from pathlib import Path
 import uuid
 
@@ -5,12 +7,29 @@ from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import get_settings
-from src.models import Document, DocumentStatus, IngestionJob, JobStatus, User
+from src.models import (
+    Document,
+    DocumentChunk,
+    DocumentStatus,
+    IngestionJob,
+    JobStatus,
+    User,
+)
 from src.modules.documents import repository
 from src.modules.documents.storage import get_document_storage, validate_upload_file
-from src.modules.rag_chat.llm_provider import get_embedding_provider
+from src.modules.rag_chat.llm_provider import (
+    ProviderConfigurationError,
+    ProviderRequestError,
+    get_embedding_provider,
+)
 from src.modules.rag_chat.chunking import TextChunk, chunk_text
-from src.modules.rag_chat.vector_store import get_document_vector_store
+from src.modules.rag_chat.vector_store import (
+    VectorStoreUnavailableError,
+    get_document_vector_store,
+)
+
+
+logger = logging.getLogger(__name__)
 
 
 class DocumentNotFoundError(Exception):
@@ -174,20 +193,52 @@ async def upload_document(
         storage_backend="local",
     )
     await db.commit()
-    enqueue_document_processing(document.id)
+    if not await enqueue_document_processing(document.id):
+        # No worker will ever pick it up: fail now instead of staying in processing.
+        await _mark_ingestion_failed(
+            db,
+            document=document,
+            job=job,
+            error_message="Could not enqueue document processing",
+        )
     return document, job
 
 
-def enqueue_document_processing(document_id: uuid.UUID) -> None:
+async def enqueue_document_processing(document_id: uuid.UUID) -> bool:
     from src.modules.documents.tasks import process_document
 
     delay = getattr(process_document, "delay", None)
     if delay is None:
-        return
+        return False
     try:
-        delay(str(document_id))
+        # Publishing is blocking I/O: keep it off the event loop.
+        await asyncio.to_thread(delay, str(document_id))
     except Exception:
-        return
+        logger.warning("Could not enqueue document %s", document_id, exc_info=True)
+        return False
+    return True
+
+
+async def _mark_ingestion_failed(
+    db: AsyncSession,
+    *,
+    document: Document,
+    job: IngestionJob | None,
+    error_message: str,
+) -> None:
+    await repository.update_document_status(
+        db,
+        document=document,
+        status=DocumentStatus.FAILED,
+    )
+    if job is not None:
+        await repository.update_ingestion_job_status(
+            db,
+            job=job,
+            status=JobStatus.FAILED,
+            error_message=error_message,
+        )
+    await db.commit()
 
 
 async def process_document_job(
@@ -209,19 +260,7 @@ async def process_document_job(
 
     try:
         chunks, page_count = parse_document_text(document.file_path)
-        await repository.delete_document_chunks(db, document_id=document.id)
-        vector_ids = index_document_chunks(document, chunks)
-        for chunk in chunks:
-            vector_id = vector_ids[chunk.index] if chunk.index < len(vector_ids) else None
-            await repository.create_document_chunk(
-                db,
-                document_id=document.id,
-                chunk_index=chunk.index,
-                content=chunk.content,
-                page_number=chunk.page_number,
-                vector_id=vector_id,
-                tokens=len(chunk.content.split()),
-            )
+        await _replace_chunks(db, document=document, chunks=chunks)
         await repository.update_document_page_count(
             db,
             document=document,
@@ -241,47 +280,63 @@ async def process_document_job(
         await db.commit()
         return document
     except Exception as exc:
-        await repository.update_document_status(
+        await _mark_ingestion_failed(
             db,
             document=document,
-            status=DocumentStatus.FAILED,
+            job=job,
+            error_message=str(exc),
         )
-        if job is not None:
-            await repository.update_ingestion_job_status(
-                db,
-                job=job,
-                status=JobStatus.FAILED,
-                error_message=str(exc),
-            )
-        await db.commit()
         return document
 
 
-def index_document_chunks(document: Document, chunks: list[TextChunk]) -> list[str | None]:
+async def _replace_chunks(
+    db: AsyncSession,
+    *,
+    document: Document,
+    chunks: list[TextChunk],
+) -> None:
+    await repository.delete_document_chunks(db, document_id=document.id)
+    saved_chunks = [
+        await repository.create_document_chunk(
+            db,
+            document_id=document.id,
+            chunk_index=chunk.index,
+            content=chunk.content,
+            page_number=chunk.page_number,
+            tokens=len(chunk.content.split()),
+        )
+        for chunk in chunks
+    ]
+    vector_ids = index_document_chunks(document, saved_chunks)
+    # No ids means indexing failed; the chat indexes those chunks later.
+    for chunk, vector_id in zip(saved_chunks, vector_ids):
+        await repository.update_document_chunk_vector_id(
+            db,
+            chunk=chunk,
+            vector_id=vector_id,
+        )
+
+
+def index_document_chunks(document: Document, chunks: list[DocumentChunk]) -> list[str]:
     if not chunks:
         return []
 
-    vector_store = get_document_vector_store()
-    texts = [chunk.content for chunk in chunks]
-    ids = [f"{document.id}:{chunk.index}" for chunk in chunks]
-    metadatas = [
-        {
-            "document_id": str(document.id),
-            "chunk_index": chunk.index,
-            "page_number": chunk.page_number,
-        }
-        for chunk in chunks
-    ]
     try:
-        embeddings = get_embedding_provider().embed(texts)
-        return vector_store.add_texts(
-            ids=ids,
-            texts=texts,
-            metadatas=metadatas,
+        embeddings = get_embedding_provider().embed(
+            [chunk.content for chunk in chunks],
+        )
+        return get_document_vector_store().index_chunks(
+            organization_id=document.organization_id,
+            chunks=chunks,
             embeddings=embeddings,
         )
-    except Exception:
-        return [None for _ in chunks]
+    except (
+        ProviderConfigurationError,
+        ProviderRequestError,
+        VectorStoreUnavailableError,
+    ):
+        logger.warning("Could not index document %s", document.id, exc_info=True)
+        return []
 
 
 async def get_document_or_none(
@@ -306,8 +361,10 @@ async def delete_document_with_assets(
     vector_ids = [chunk.vector_id for chunk in chunks if chunk.vector_id]
     try:
         get_document_vector_store().delete(vector_ids)
-    except Exception:
-        pass
+    except VectorStoreUnavailableError:
+        logger.warning(
+            "Could not delete vectors of document %s", document.id, exc_info=True
+        )
 
     storage = get_document_storage()
     storage.delete(document.file_path)

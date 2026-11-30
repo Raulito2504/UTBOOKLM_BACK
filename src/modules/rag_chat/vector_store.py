@@ -60,6 +60,17 @@ class DocumentVectorStore:
             raise VectorStoreUnavailableError(str(exc)) from exc
         return ids
 
+    def delete(self, ids: list[str]) -> None:
+        if not ids:
+            return
+        collection = self.client.collection()
+        if collection is None:
+            raise VectorStoreUnavailableError("Vector store is unavailable")
+        try:
+            collection.delete(ids=ids)
+        except Exception as exc:
+            raise VectorStoreUnavailableError(str(exc)) from exc
+
     def search(
         self,
         *,
