@@ -193,21 +193,52 @@ async def upload_document(
         storage_backend="local",
     )
     await db.commit()
-    await enqueue_document_processing(document.id)
+    if not await enqueue_document_processing(document.id):
+        # No worker will ever pick it up: fail now instead of staying in processing.
+        await _mark_ingestion_failed(
+            db,
+            document=document,
+            job=job,
+            error_message="Could not enqueue document processing",
+        )
     return document, job
 
 
-async def enqueue_document_processing(document_id: uuid.UUID) -> None:
+async def enqueue_document_processing(document_id: uuid.UUID) -> bool:
     from src.modules.documents.tasks import process_document
 
     delay = getattr(process_document, "delay", None)
     if delay is None:
-        return
+        return False
     try:
         # Publishing is blocking I/O: keep it off the event loop.
         await asyncio.to_thread(delay, str(document_id))
     except Exception:
         logger.warning("Could not enqueue document %s", document_id, exc_info=True)
+        return False
+    return True
+
+
+async def _mark_ingestion_failed(
+    db: AsyncSession,
+    *,
+    document: Document,
+    job: IngestionJob | None,
+    error_message: str,
+) -> None:
+    await repository.update_document_status(
+        db,
+        document=document,
+        status=DocumentStatus.FAILED,
+    )
+    if job is not None:
+        await repository.update_ingestion_job_status(
+            db,
+            job=job,
+            status=JobStatus.FAILED,
+            error_message=error_message,
+        )
+    await db.commit()
 
 
 async def process_document_job(
@@ -249,19 +280,12 @@ async def process_document_job(
         await db.commit()
         return document
     except Exception as exc:
-        await repository.update_document_status(
+        await _mark_ingestion_failed(
             db,
             document=document,
-            status=DocumentStatus.FAILED,
+            job=job,
+            error_message=str(exc),
         )
-        if job is not None:
-            await repository.update_ingestion_job_status(
-                db,
-                job=job,
-                status=JobStatus.FAILED,
-                error_message=str(exc),
-            )
-        await db.commit()
         return document
 
 
