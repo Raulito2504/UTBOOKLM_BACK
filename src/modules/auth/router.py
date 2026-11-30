@@ -166,6 +166,7 @@ async def register(payload: RegisterRequest, db: DatabaseSession) -> TokenRespon
             password=payload.password,
             name=payload.name,
             organization_name=payload.organization_name,
+            invitation_token=payload.invitation_token,
         )
         refresh_token = await service.create_user_refresh_token(db, user=user)
         await db.commit()
@@ -177,6 +178,9 @@ async def register(payload: RegisterRequest, db: DatabaseSession) -> TokenRespon
             error_code="email_already_registered",
             message="Email already registered",
         ) from None
+    except AppError:
+        await db.rollback()
+        raise
     except IntegrityError:
         await db.rollback()
         raise AppError(

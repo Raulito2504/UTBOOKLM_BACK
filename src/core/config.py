@@ -115,6 +115,10 @@ class Settings(BaseSettings):
         "http://localhost:3000/reset-password",
         alias="FRONTEND_PASSWORD_RESET_URL",
     )
+    frontend_register_url: str = Field(
+        "http://localhost:3000/register",
+        alias="FRONTEND_REGISTER_URL",
+    )
     brevo_api_key: str | None = Field(None, alias="BREVO_API_KEY")
 
     websocket_token_expire_minutes: int = Field(
