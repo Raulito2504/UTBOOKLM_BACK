@@ -17,4 +17,5 @@ else:
         broker=settings.broker_url,
         backend=settings.result_backend_url,
     )
-    celery_app.conf.update(task_always_eager=False)
+    # Nobody reads task results; waiting on that backend stalls publishing.
+    celery_app.conf.update(task_always_eager=False, task_ignore_result=True)

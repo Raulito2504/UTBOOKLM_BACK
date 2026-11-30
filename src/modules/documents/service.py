@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from pathlib import Path
 import uuid
@@ -192,20 +193,21 @@ async def upload_document(
         storage_backend="local",
     )
     await db.commit()
-    enqueue_document_processing(document.id)
+    await enqueue_document_processing(document.id)
     return document, job
 
 
-def enqueue_document_processing(document_id: uuid.UUID) -> None:
+async def enqueue_document_processing(document_id: uuid.UUID) -> None:
     from src.modules.documents.tasks import process_document
 
     delay = getattr(process_document, "delay", None)
     if delay is None:
         return
     try:
-        delay(str(document_id))
+        # Publishing is blocking I/O: keep it off the event loop.
+        await asyncio.to_thread(delay, str(document_id))
     except Exception:
-        return
+        logger.warning("Could not enqueue document %s", document_id, exc_info=True)
 
 
 async def process_document_job(
