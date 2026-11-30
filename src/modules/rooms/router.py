@@ -8,6 +8,7 @@ from src.modules.rooms.schemas import (
     RoomCreateRequest,
     RoomListResponse,
     RoomResponse,
+    RoomUpdateRequest,
 )
 
 router = APIRouter()
@@ -55,6 +56,21 @@ async def join_room(
     room_id: uuid.UUID,
 ) -> RoomResponse:
     return await service.join_room(db, current_user=current_user, room_id=room_id)
+
+
+@router.patch("/{room_id}", response_model=RoomResponse)
+async def update_room(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+    request: RoomUpdateRequest,
+) -> RoomResponse:
+    return await service.update_room(
+        db,
+        current_user=current_user,
+        room_id=room_id,
+        request=request,
+    )
 
 
 @router.delete("/{room_id}", status_code=status.HTTP_204_NO_CONTENT)

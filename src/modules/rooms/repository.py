@@ -1,5 +1,6 @@
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -135,6 +136,19 @@ async def add_member(
     db.add(member)
     await db.flush()
     return member
+
+
+async def update_room(
+    db: AsyncSession,
+    *,
+    room: StudyRoom,
+    changes: dict[str, Any],
+) -> StudyRoom:
+    for field, value in changes.items():
+        setattr(room, field, value)
+    await db.flush()
+    await db.refresh(room)
+    return room
 
 
 async def delete_room(db: AsyncSession, *, room: StudyRoom) -> None:
