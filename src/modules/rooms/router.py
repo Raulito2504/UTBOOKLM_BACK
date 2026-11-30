@@ -1,5 +1,14 @@
-from fastapi import APIRouter
+import uuid
 
+from fastapi import APIRouter, status
+
+from src.api.v1.dependencies import CurrentUser, DatabaseSession
+from src.modules.rooms import service
+from src.modules.rooms.schemas import (
+    RoomCreateRequest,
+    RoomListResponse,
+    RoomResponse,
+)
 
 router = APIRouter()
 
@@ -7,3 +16,51 @@ router = APIRouter()
 @router.get("/health")
 async def health() -> dict[str, str]:
     return {"module": "rooms", "status": "ready"}
+
+
+@router.get("", response_model=RoomListResponse)
+async def list_rooms(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+) -> RoomListResponse:
+    return await service.list_rooms(db, current_user=current_user)
+
+
+@router.post(
+    "",
+    response_model=RoomResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_room(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    request: RoomCreateRequest,
+) -> RoomResponse:
+    return await service.create_room(db, current_user=current_user, request=request)
+
+
+@router.get("/{room_id}", response_model=RoomResponse)
+async def get_room(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+) -> RoomResponse:
+    return await service.get_room(db, current_user=current_user, room_id=room_id)
+
+
+@router.post("/{room_id}/join", response_model=RoomResponse)
+async def join_room(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+) -> RoomResponse:
+    return await service.join_room(db, current_user=current_user, room_id=room_id)
+
+
+@router.delete("/{room_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_room(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+) -> None:
+    await service.delete_room(db, current_user=current_user, room_id=room_id)
