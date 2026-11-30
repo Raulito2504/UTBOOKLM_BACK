@@ -1,46 +1,63 @@
 import re
+from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from src.models import UserRole
 
 
+def normalize_email(value: str) -> str:
+    email = value.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise ValueError("Email must be valid")
+    return email
+
+
+NormalizedEmail = Annotated[
+    str,
+    Field(min_length=3, max_length=255),
+    AfterValidator(normalize_email),
+]
+
+
 class RegisterRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
+    email: NormalizedEmail
     password: str = Field(min_length=8, max_length=128)
     name: str = Field(min_length=1, max_length=255)
-    organization_name: str = Field(min_length=1, max_length=255)
+    organization_name: str | None = Field(default=None, min_length=1, max_length=255)
+    invitation_token: str | None = Field(default=None, min_length=1, max_length=255)
 
     model_config = ConfigDict(extra="forbid")
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, value: str) -> str:
-        email = value.strip().lower()
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-            raise ValueError("Email must be valid")
-        return email
 
     @field_validator("name", "organization_name")
     @classmethod
-    def normalize_text(cls, value: str) -> str:
-        return value.strip()
+    def normalize_text(cls, value: str | None) -> str | None:
+        return None if value is None else value.strip()
+
+    @model_validator(mode="after")
+    def require_organization_name_or_invitation_token(self) -> Self:
+        has_organization_name = self.organization_name is not None
+        has_invitation_token = self.invitation_token is not None
+        if has_organization_name == has_invitation_token:
+            raise ValueError(
+                "Provide exactly one of organization_name or invitation_token",
+            )
+        return self
 
 
 class LoginRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
+    email: NormalizedEmail
     password: str = Field(min_length=1, max_length=128)
 
     model_config = ConfigDict(extra="forbid")
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, value: str) -> str:
-        email = value.strip().lower()
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-            raise ValueError("Email must be valid")
-        return email
 
 
 class RefreshTokenRequest(BaseModel):
@@ -50,17 +67,9 @@ class RefreshTokenRequest(BaseModel):
 
 
 class PasswordForgotRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
+    email: NormalizedEmail
 
     model_config = ConfigDict(extra="forbid")
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, value: str) -> str:
-        email = value.strip().lower()
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-            raise ValueError("Email must be valid")
-        return email
 
 
 class PasswordForgotResponse(BaseModel):

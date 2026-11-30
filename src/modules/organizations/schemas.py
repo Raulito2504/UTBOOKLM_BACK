@@ -1,8 +1,10 @@
+from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from src.models import PlanType, UserRole
+from src.modules.auth.schemas import NormalizedEmail
 
 
 class OrganizationResponse(BaseModel):
@@ -17,3 +19,22 @@ class OrganizationResponse(BaseModel):
 class OrganizationInviteRequest(BaseModel):
     email: str
     role: UserRole = UserRole.STUDENT
+
+
+class InvitationCreateRequest(BaseModel):
+    email: NormalizedEmail
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class InvitationResponse(BaseModel):
+    id: UUID
+    email: str
+    expires_at: datetime
+    invite_url: str
+
+
+class InvitationPreviewResponse(BaseModel):
+    organization_name: str
+    email: str
+    expires_at: datetime
