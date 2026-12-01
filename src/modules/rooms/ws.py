@@ -1,4 +1,4 @@
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 
 
 class RoomConnectionManager:
@@ -7,6 +7,10 @@ class RoomConnectionManager:
 
     async def connect(self, room_id: str, websocket: WebSocket) -> None:
         await websocket.accept()
+        self.register(room_id, websocket)
+
+    def register(self, room_id: str, websocket: WebSocket) -> None:
+        """Tracks an already accepted socket."""
         self.active_connections.setdefault(room_id, []).append(websocket)
 
     def disconnect(self, room_id: str, websocket: WebSocket) -> None:
@@ -17,8 +21,14 @@ class RoomConnectionManager:
             del self.active_connections[room_id]
 
     async def broadcast(self, room_id: str, message: dict) -> None:
-        for connection in self.active_connections.get(room_id, []):
-            await connection.send_json(message)
+        # Iterate a copy: a socket may disconnect while a send is awaited.
+        for connection in list(self.active_connections.get(room_id, [])):
+            try:
+                await connection.send_json(message)
+            except (WebSocketDisconnect, RuntimeError):
+                # A peer that is closing must not stop delivery to the others;
+                # its own handler removes it from the manager.
+                continue
 
 
 manager = RoomConnectionManager()

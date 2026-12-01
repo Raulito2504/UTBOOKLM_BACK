@@ -2,7 +2,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from sqlalchemy import Select, case, func, or_, select
+from sqlalchemy import Select, case, func, literal, literal_column, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -249,3 +250,46 @@ async def update_room(
 async def delete_room(db: AsyncSession, *, room: StudyRoom) -> None:
     await db.delete(room)
     await db.flush()
+
+
+async def append_board_stroke(
+    db: AsyncSession,
+    *,
+    room_id: uuid.UUID,
+    stroke: dict[str, Any],
+    max_strokes: int,
+) -> bool:
+    """Appends the stroke in one atomic UPDATE; False when the board is already full.
+
+    The capacity check lives in the WHERE clause, so two concurrent writers
+    cannot both pass it (there is no read-modify-write in Python).
+    """
+    strokes_key = literal_column("'strokes'")
+    current_strokes = func.coalesce(
+        StudyRoom.board_state.op("->")(strokes_key),
+        literal([], JSONB),
+    )
+    result = await db.execute(
+        update(StudyRoom)
+        .where(
+            StudyRoom.id == room_id,
+            func.jsonb_array_length(current_strokes) < max_strokes,
+        )
+        .values(
+            board_state=func.jsonb_build_object(
+                strokes_key,
+                current_strokes.op("||")(literal([stroke], JSONB)),
+            ),
+        )
+        .execution_options(synchronize_session=False),
+    )
+    return result.rowcount == 1
+
+
+async def clear_board(db: AsyncSession, *, room_id: uuid.UUID) -> None:
+    await db.execute(
+        update(StudyRoom)
+        .where(StudyRoom.id == room_id)
+        .values(board_state={"strokes": []})
+        .execution_options(synchronize_session=False),
+    )

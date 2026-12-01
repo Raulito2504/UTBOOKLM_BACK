@@ -1,13 +1,18 @@
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.config import get_settings
 from src.core.exceptions import AppError
+from src.core.security import create_access_token
 from src.models import RoomMember, RoomRole, RoomVisibility, StudyRoom, User
 from src.modules.rooms import repository
+from src.modules.rooms.board import WS_TICKET_TYPE
 from src.modules.rooms.schemas import (
+    BoardTicketResponse,
     RoomCandidateListResponse,
     RoomCandidateResponse,
     RoomCreateRequest,
@@ -19,7 +24,6 @@ from src.modules.rooms.schemas import (
     RoomResponse,
     RoomUpdateRequest,
 )
-from src.modules.rooms.ws import RoomConnectionManager, manager
 
 # Provisional global cap. If per-room limits are needed, add a `max_members`
 # column to study_rooms (Alembic migration, default 20).
@@ -34,10 +38,6 @@ class VisibleRoom:
     @property
     def role(self) -> RoomRole | None:
         return self.membership.role if self.membership else None
-
-
-def get_room_manager() -> RoomConnectionManager:
-    return manager
 
 
 async def list_rooms(db: AsyncSession, *, current_user: User) -> RoomListResponse:
@@ -253,6 +253,24 @@ async def leave_room(
         raise owner_cannot_leave()
     await repository.remove_member(db, membership=visible.membership)
     await db.commit()
+
+
+async def create_board_ticket(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+) -> BoardTicketResponse:
+    visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
+    if visible.membership is None:
+        raise not_room_member()
+    lifetime = timedelta(minutes=get_settings().websocket_token_expire_minutes)
+    ticket = create_access_token(
+        str(current_user.id),
+        expires_delta=lifetime,
+        extra_claims={"typ": WS_TICKET_TYPE, "room_id": str(room_id)},
+    )
+    return BoardTicketResponse(ticket=ticket, expires_in=int(lifetime.total_seconds()))
 
 
 async def ensure_user_can_be_added(

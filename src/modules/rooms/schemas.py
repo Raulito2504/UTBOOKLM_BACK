@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
@@ -7,6 +7,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from src.models import RoomRole, RoomVisibility
 
 AssignableRoomRole = Literal[RoomRole.EDITOR, RoomRole.READER]
+
+MAX_STROKE_POINTS = 2000
+MAX_STROKE_WIDTH = 20
+
+HexColor = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
+StrokeWidth = Annotated[int, Field(ge=1, le=MAX_STROKE_WIDTH)]
+# Coordinates are relative to the board, so any client resolution draws the same stroke.
+UnitCoordinate = Annotated[float, Field(ge=0, le=1)]
+Point = Annotated[list[UnitCoordinate], Field(min_length=2, max_length=2)]
 
 
 class RoomCreateRequest(BaseModel):
@@ -93,3 +102,16 @@ class RoomCandidateResponse(BaseModel):
 class RoomCandidateListResponse(BaseModel):
     items: list[RoomCandidateResponse]
     total: int
+
+
+class BoardTicketResponse(BaseModel):
+    ticket: str
+    expires_in: int
+
+
+class BoardStrokeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    color: HexColor
+    width: StrokeWidth
+    points: list[Point] = Field(min_length=1, max_length=MAX_STROKE_POINTS)
