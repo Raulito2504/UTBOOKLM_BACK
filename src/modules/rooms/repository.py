@@ -1,12 +1,12 @@
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from src.models import RoomMember, RoomRole, RoomVisibility, StudyRoom
+from src.models import RoomMember, RoomRole, RoomVisibility, StudyRoom, User
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,12 @@ class RoomSummary:
     room: StudyRoom
     member_count: int
     role: RoomRole | None
+
+
+class MemberDetail(NamedTuple):
+    membership: RoomMember
+    name: str
+    email: str
 
 
 async def list_visible_rooms(
@@ -92,15 +98,41 @@ async def count_members(db: AsyncSession, *, room_id: uuid.UUID) -> int:
     return result.scalar_one()
 
 
-async def list_room_members(
+async def get_member_detail(
     db: AsyncSession,
     *,
     room_id: uuid.UUID,
-) -> list[RoomMember]:
+    user_id: uuid.UUID,
+) -> MemberDetail | None:
     result = await db.execute(
-        select(RoomMember).where(RoomMember.room_id == room_id),
+        select_member_details().where(
+            RoomMember.room_id == room_id,
+            RoomMember.user_id == user_id,
+        ),
     )
-    return list(result.scalars().all())
+    row = result.first()
+    return MemberDetail(*row) if row else None
+
+
+async def list_member_details(
+    db: AsyncSession,
+    *,
+    room_id: uuid.UUID,
+) -> list[MemberDetail]:
+    owner_first = case((RoomMember.role == RoomRole.OWNER, 0), else_=1)
+    result = await db.execute(
+        select_member_details()
+        .where(RoomMember.room_id == room_id)
+        .order_by(owner_first, RoomMember.joined_at),
+    )
+    return [MemberDetail(*row) for row in result.all()]
+
+
+def select_member_details() -> Select[tuple[RoomMember, str, str]]:
+    return select(RoomMember, User.name, User.email).join(
+        User,
+        User.id == RoomMember.user_id,
+    )
 
 
 async def create_room(
@@ -111,6 +143,7 @@ async def create_room(
     name: str,
     description: str | None,
     visibility: RoomVisibility,
+    join_role: RoomRole,
 ) -> StudyRoom:
     room = StudyRoom(
         organization_id=organization_id,
@@ -118,6 +151,7 @@ async def create_room(
         name=name,
         description=description,
         visibility=visibility,
+        join_role=join_role,
     )
     db.add(room)
     await db.flush()
@@ -136,6 +170,22 @@ async def add_member(
     db.add(member)
     await db.flush()
     return member
+
+
+async def update_member_role(
+    db: AsyncSession,
+    *,
+    membership: RoomMember,
+    role: RoomRole,
+) -> RoomMember:
+    membership.role = role
+    await db.flush()
+    return membership
+
+
+async def remove_member(db: AsyncSession, *, membership: RoomMember) -> None:
+    await db.delete(membership)
+    await db.flush()
 
 
 async def update_room(

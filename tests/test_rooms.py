@@ -29,6 +29,7 @@ def room_factory(**overrides):
         "name": "Algebra",
         "description": "Weekly review",
         "visibility": RoomVisibility.PUBLIC,
+        "join_role": RoomRole.READER,
         "created_at": datetime.now(UTC),
     }
     data.update(overrides)
@@ -140,6 +141,7 @@ def expected_response(room, *, member_count, role):
         name=room.name,
         description=room.description or "",
         visibility=room.visibility,
+        join_role=room.join_role,
         member_count=member_count,
         max_members=service.MAX_ROOM_MEMBERS,
         role=role,
@@ -185,6 +187,146 @@ def test_s3_create_request_accepts_name_of_255_characters() -> None:
     request = schemas.RoomCreateRequest(name="a" * 255)
 
     assert len(request.name) == 255
+
+
+# --- R1.1: join_role in schemas and room use cases --------------------------
+
+
+assignable_join_roles = pytest.mark.parametrize(
+    "join_role",
+    [RoomRole.EDITOR, RoomRole.READER],
+)
+
+
+def validation_error_types(request_class, **fields) -> set[str]:
+    with pytest.raises(ValidationError) as error:
+        request_class(**fields)
+    return {detail["type"] for detail in error.value.errors()}
+
+
+def test_r1_1_room_response_exposes_join_role() -> None:
+    assert schemas.RoomResponse.model_fields["join_role"].annotation is RoomRole
+
+
+def test_r1_1_create_request_defaults_join_role_to_reader() -> None:
+    request = schemas.RoomCreateRequest(name="Calculus")
+
+    assert request.join_role == RoomRole.READER
+
+
+@assignable_join_roles
+def test_r1_1_create_request_accepts_assignable_join_roles(join_role) -> None:
+    request = schemas.RoomCreateRequest(name="Calculus", join_role=join_role.value)
+
+    assert request.join_role == join_role
+
+
+def test_r1_1_create_request_rejects_owner_as_join_role() -> None:
+    assert validation_error_types(
+        schemas.RoomCreateRequest,
+        name="Calculus",
+        join_role="owner",
+    )
+
+
+def test_r1_1_update_request_leaves_omitted_join_role_unset() -> None:
+    request = schemas.RoomUpdateRequest(name="Study group")
+
+    assert request.model_dump(exclude_unset=True) == {"name": "Study group"}
+
+
+@assignable_join_roles
+def test_r1_1_update_request_accepts_assignable_join_roles(join_role) -> None:
+    request = schemas.RoomUpdateRequest(join_role=join_role.value)
+
+    assert request.model_dump(exclude_unset=True) == {"join_role": join_role}
+
+
+@pytest.mark.parametrize("join_role", ["owner", None], ids=["owner", "null"])
+def test_r1_1_update_request_rejects_owner_and_null_join_role(join_role) -> None:
+    error_types = validation_error_types(schemas.RoomUpdateRequest, join_role=join_role)
+
+    assert "extra_forbidden" not in error_types
+
+
+@assignable_join_roles
+def test_r1_1_create_passes_join_role_to_the_repository(
+    join_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    request = schemas.RoomCreateRequest(name="Calculus", join_role=join_role)
+
+    response = asyncio.run(service.create_room(db, current_user=user, request=request))
+
+    assert fake_repository.created_rooms[0]["join_role"] == join_role
+    assert response.join_role == join_role
+
+
+def test_r1_1_create_without_join_role_passes_reader(db, user, fake_repository) -> None:
+    request = schemas.RoomCreateRequest(name="Calculus")
+
+    asyncio.run(service.create_room(db, current_user=user, request=request))
+
+    assert fake_repository.created_rooms[0]["join_role"] == RoomRole.READER
+
+
+@assignable_join_roles
+def test_r1_1_update_passes_join_role_in_changes(
+    join_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    fake_repository.room = room_factory(owner_user_id=user.id, join_role=RoomRole.READER)
+    request = schemas.RoomUpdateRequest(join_role=join_role)
+
+    response = asyncio.run(
+        service.update_room(
+            db,
+            current_user=user,
+            room_id=fake_repository.room.id,
+            request=request,
+        ),
+    )
+
+    assert fake_repository.updated_rooms == [
+        {"room": fake_repository.room, "changes": {"join_role": join_role}},
+    ]
+    assert response.join_role == join_role
+
+
+@assignable_join_roles
+def test_r1_1_room_response_is_built_with_the_room_join_role(join_role) -> None:
+    room = room_factory(join_role=join_role)
+
+    response = service.build_room_response(room, member_count=1, role=None)
+
+    assert response.join_role == join_role
+
+
+# --- R1.2: join assigns the room join role ---------------------------------
+
+
+@assignable_join_roles
+def test_r1_2_join_adds_member_with_the_room_join_role(
+    join_role,
+    db,
+    user,
+    fake_repository,
+) -> None:
+    fake_repository.room = room_factory(visibility=RoomVisibility.PUBLIC, join_role=join_role)
+
+    response = asyncio.run(
+        service.join_room(db, current_user=user, room_id=fake_repository.room.id),
+    )
+
+    assert fake_repository.added_members == [
+        {"room_id": fake_repository.room.id, "user_id": user.id, "role": join_role},
+    ]
+    assert response.role == join_role
+    assert db.commit_count == 1
 
 
 # --- S1: list --------------------------------------------------------------
@@ -259,6 +401,7 @@ def test_s2_create_persists_room_owned_by_current_user(db, user, fake_repository
             "name": "Calculus",
             "description": "Exam prep",
             "visibility": RoomVisibility.PUBLIC,
+            "join_role": RoomRole.READER,
         },
     ]
 

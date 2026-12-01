@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     ForeignKey,
     Index,
     Integer,
@@ -763,6 +764,10 @@ class StudyRoom(Base):
     __table_args__ = (
         Index("idx_study_rooms_org_id", "organization_id"),
         Index("idx_study_rooms_owner_id", "owner_user_id"),
+        CheckConstraint(
+            "join_role <> 'owner'",
+            name="ck_study_rooms_join_role_not_owner",
+        ),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk_column()
@@ -782,6 +787,11 @@ class StudyRoom(Base):
         postgres_enum(RoomVisibility, "room_visibility"),
         nullable=False,
         server_default=RoomVisibility.PRIVATE.value,
+    )
+    join_role: Mapped[RoomRole] = mapped_column(
+        postgres_enum(RoomRole, "room_role"),
+        nullable=False,
+        server_default=RoomRole.READER.value,
     )
     board_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(

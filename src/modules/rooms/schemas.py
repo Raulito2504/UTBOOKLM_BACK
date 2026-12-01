@@ -1,9 +1,12 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from src.models import RoomRole, RoomVisibility
+
+AssignableRoomRole = Literal[RoomRole.EDITOR, RoomRole.READER]
 
 
 class RoomCreateRequest(BaseModel):
@@ -12,6 +15,7 @@ class RoomCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = None
     visibility: RoomVisibility = RoomVisibility.PRIVATE
+    join_role: AssignableRoomRole = RoomRole.READER
 
 
 class RoomUpdateRequest(BaseModel):
@@ -20,14 +24,15 @@ class RoomUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     visibility: RoomVisibility | None = None
+    join_role: AssignableRoomRole | None = None
 
-    # Validators run only for provided values, so an omitted name stays allowed.
-    @field_validator("name")
+    # Validators run only for provided values, so an omitted field stays allowed.
+    @field_validator("name", "join_role")
     @classmethod
-    def reject_null_name(cls, name: str | None) -> str:
-        if name is None:
-            raise ValueError("name cannot be null")
-        return name
+    def reject_null_value(cls, value: object, info: ValidationInfo) -> object:
+        if value is None:
+            raise ValueError(f"{info.field_name} cannot be null")
+        return value
 
     @field_validator("description")
     @classmethod
@@ -40,6 +45,7 @@ class RoomResponse(BaseModel):
     name: str
     description: str
     visibility: RoomVisibility
+    join_role: RoomRole
     member_count: int
     max_members: int
     role: RoomRole | None
@@ -52,11 +58,20 @@ class RoomListResponse(BaseModel):
     total: int
 
 
-class RoomEvent(BaseModel):
-    type: str
-    payload: dict
+class RoomMemberUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: AssignableRoomRole
 
 
 class RoomMemberResponse(BaseModel):
     user_id: UUID
+    name: str
+    email: str
     role: RoomRole
+    joined_at: datetime
+
+
+class RoomMemberListResponse(BaseModel):
+    items: list[RoomMemberResponse]
+    total: int
