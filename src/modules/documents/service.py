@@ -322,7 +322,7 @@ def index_document_chunks(document: Document, chunks: list[DocumentChunk]) -> li
         return []
 
     try:
-        embeddings = get_embedding_provider().embed(
+        embeddings = get_embedding_provider().embed_documents(
             [chunk.content for chunk in chunks],
         )
         return get_document_vector_store().index_chunks(

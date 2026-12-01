@@ -89,10 +89,25 @@ class Settings(BaseSettings):
     openai_api_key: str | None = Field(None, alias="OPENAI_API_KEY")
     gemini_api_key: str | None = Field(None, alias="GEMINI_API_KEY")
     google_api_key: str | None = Field(None, alias="GOOGLE_API_KEY")
-    gemini_model: str = Field("gemini-1.5-flash", alias="GEMINI_MODEL")
+    gemini_model: str = Field("gemini-3.5-flash-lite", alias="GEMINI_MODEL")
     gemini_embedding_model: str = Field(
-        "text-embedding-004",
+        "gemini-embedding-2",
         alias="GEMINI_EMBEDDING_MODEL",
+    )
+    gemini_embedding_dimensions: int = Field(
+        768,
+        alias="GEMINI_EMBEDDING_DIMENSIONS",
+        gt=0,
+    )
+    gemini_embedding_batch_size: int = Field(
+        100,
+        alias="GEMINI_EMBEDDING_BATCH_SIZE",
+        gt=0,
+    )
+    gemini_embedding_max_retries: int = Field(
+        3,
+        alias="GEMINI_EMBEDDING_MAX_RETRIES",
+        gt=0,
     )
     rag_top_k: int = Field(5, alias="RAG_TOP_K")
     rag_max_context_chars: int = Field(12000, alias="RAG_MAX_CONTEXT_CHARS")

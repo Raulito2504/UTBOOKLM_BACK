@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import json
 import re
+import time
 from typing import Protocol
 
 import httpx
@@ -16,6 +17,12 @@ class ProviderRequestError(Exception):
     pass
 
 
+class ProviderRateLimitedError(ProviderRequestError):
+    def __init__(self, message: str, *, retry_delay_seconds: float) -> None:
+        super().__init__(message)
+        self.retry_delay_seconds = retry_delay_seconds
+
+
 @dataclass(frozen=True)
 class LlmResponse:
     content: str
@@ -23,7 +30,10 @@ class LlmResponse:
 
 
 class EmbeddingProvider(Protocol):
-    def embed(self, texts: list[str]) -> list[list[float]]:
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        pass
+
+    def embed_query(self, text: str) -> list[float]:
         pass
 
 
@@ -33,8 +43,11 @@ class LlmProvider(Protocol):
 
 
 class FakeEmbeddingProvider:
-    def embed(self, texts: list[str]) -> list[list[float]]:
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [[float(len(text)), float(sum(map(ord, text)) % 997)] for text in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
 
 
 class FakeLlmProvider:
@@ -93,7 +106,10 @@ class OpenAIEmbeddingProvider:
         self.model = model
         self.timeout_seconds = timeout_seconds
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
         try:
@@ -154,6 +170,11 @@ class OpenAILlmProvider:
         )
 
 
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_DOCUMENT_PREFIX = "title: none | text: "
+GEMINI_QUERY_PREFIX = "task: search result | query: "
+
+
 class GeminiEmbeddingProvider:
     def __init__(
         self,
@@ -161,41 +182,60 @@ class GeminiEmbeddingProvider:
         api_key: str,
         model: str,
         timeout_seconds: int,
+        dimensions: int,
+        batch_size: int,
+        max_retries: int,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self.dimensions = dimensions
+        self.batch_size = batch_size
+        self.max_retries = max_retries
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        if not texts:
-            return []
-        model_name = f"models/{self.model}"
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._embed_prefixed(texts, GEMINI_DOCUMENT_PREFIX)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed_prefixed([text], GEMINI_QUERY_PREFIX)[0]
+
+    def _embed_prefixed(self, texts: list[str], prefix: str) -> list[list[float]]:
+        prefixed_texts = [f"{prefix}{text}" for text in texts]
         embeddings: list[list[float]] = []
-        for text in texts:
-            try:
-                response = httpx.post(
-                    (
-                        "https://generativelanguage.googleapis.com/v1beta/"
-                        f"{model_name}:embedContent?key={self.api_key}"
-                    ),
-                    json={
-                        "model": model_name,
-                        "content": {"parts": [{"text": text}]},
-                    },
-                    timeout=self.timeout_seconds,
-                )
-                response.raise_for_status()
-            except httpx.HTTPError as exc:
-                raise ProviderRequestError(
-                    _http_error_message("Gemini embeddings request failed", exc),
-                ) from exc
-
-            payload = response.json()
-            values = (payload.get("embedding") or {}).get("values")
-            if not values:
-                raise ProviderRequestError("Gemini embeddings response was empty")
-            embeddings.append(values)
+        for start in range(0, len(prefixed_texts), self.batch_size):
+            batch = prefixed_texts[start : start + self.batch_size]
+            embeddings.extend(self._embed_batch(batch))
         return embeddings
+
+    def _embed_batch(self, texts: list[str]) -> list[list[float]]:
+        body = {"requests": [self._embedding_request(text) for text in texts]}
+        payload = self._post_waiting_out_rate_limits(body)
+        return _extract_gemini_vectors(payload, expected_count=len(texts))
+
+    def _post_waiting_out_rate_limits(self, body: dict) -> dict:
+        for _ in range(self.max_retries):
+            try:
+                return self._post_batch(body)
+            except ProviderRateLimitedError as exc:
+                time.sleep(exc.retry_delay_seconds)
+        return self._post_batch(body)
+
+    def _post_batch(self, body: dict) -> dict:
+        return _post_to_gemini(
+            api_key=self.api_key,
+            path=f"models/{self.model}:batchEmbedContents",
+            body=body,
+            timeout_seconds=self.timeout_seconds,
+            failure="Gemini embeddings request failed",
+        )
+
+    def _embedding_request(self, text: str) -> dict:
+        # The API only honours outputDimensionality at the top level of the request.
+        return {
+            "model": f"models/{self.model}",
+            "content": {"parts": [{"text": text}]},
+            "outputDimensionality": self.dimensions,
+        }
 
 
 class GeminiLlmProvider:
@@ -211,22 +251,13 @@ class GeminiLlmProvider:
         self.timeout_seconds = timeout_seconds
 
     def complete(self, prompt: str) -> LlmResponse:
-        try:
-            response = httpx.post(
-                (
-                    "https://generativelanguage.googleapis.com/v1beta/"
-                    f"models/{self.model}:generateContent?key={self.api_key}"
-                ),
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=self.timeout_seconds,
-            )
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise ProviderRequestError(
-                _http_error_message("Gemini generation request failed", exc),
-            ) from exc
-
-        payload = response.json()
+        payload = _post_to_gemini(
+            api_key=self.api_key,
+            path=f"models/{self.model}:generateContent",
+            body={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout_seconds=self.timeout_seconds,
+            failure="Gemini generation request failed",
+        )
         usage = payload.get("usageMetadata") or {}
         return LlmResponse(
             content=_extract_gemini_text(payload),
@@ -255,6 +286,9 @@ def get_embedding_provider() -> EmbeddingProvider:
             api_key=api_key,
             model=settings.gemini_embedding_model,
             timeout_seconds=settings.rag_request_timeout_seconds,
+            dimensions=settings.gemini_embedding_dimensions,
+            batch_size=settings.gemini_embedding_batch_size,
+            max_retries=settings.gemini_embedding_max_retries,
         )
     raise ProviderConfigurationError(f"Unsupported embedding provider: {provider}")
 
@@ -314,6 +348,62 @@ def _http_error_message(prefix: str, exc: httpx.HTTPError) -> str:
     if len(body) > 500:
         body = f"{body[:500]}..."
     return f"{prefix}: HTTP {response.status_code} {body}"
+
+
+def _post_to_gemini(
+    *,
+    api_key: str,
+    path: str,
+    body: dict,
+    timeout_seconds: int,
+    failure: str,
+) -> dict:
+    try:
+        response = httpx.post(
+            f"{GEMINI_API_URL}/{path}",
+            headers={"x-goog-api-key": api_key},
+            json=body,
+            timeout=timeout_seconds,
+        )
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise _gemini_request_error(failure, exc) from exc
+    return response.json()
+
+
+def _gemini_request_error(prefix: str, exc: httpx.HTTPError) -> ProviderRequestError:
+    message = _http_error_message(prefix, exc)
+    retry_delay_seconds = _retry_delay_seconds(getattr(exc, "response", None))
+    if retry_delay_seconds is None:
+        return ProviderRequestError(message)
+    return ProviderRateLimitedError(message, retry_delay_seconds=retry_delay_seconds)
+
+
+def _retry_delay_seconds(response: httpx.Response | None) -> float | None:
+    # Gemini states how long to wait in the 429 body (RetryInfo), not in a
+    # Retry-After header.
+    if response is None or response.status_code != 429:
+        return None
+    try:
+        details = response.json()["error"]["details"]
+        delay = next(
+            detail["retryDelay"]
+            for detail in details
+            if detail["@type"].endswith("google.rpc.RetryInfo")
+        )
+        return float(re.fullmatch(r"(\d+(?:\.\d+)?)s", delay).group(1))
+    except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return None
+
+
+def _extract_gemini_vectors(payload: dict, *, expected_count: int) -> list[list[float]]:
+    embeddings = payload.get("embeddings") or []
+    if len(embeddings) != expected_count:
+        raise ProviderRequestError("Gemini embeddings response had an unexpected size")
+    vectors = [embedding.get("values") for embedding in embeddings]
+    if not all(vectors):
+        raise ProviderRequestError("Gemini embeddings response was empty")
+    return vectors
 
 
 def _extract_gemini_text(payload: dict) -> str:

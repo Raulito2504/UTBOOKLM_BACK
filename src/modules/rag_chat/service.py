@@ -213,7 +213,7 @@ async def index_document(
         return 0
 
     try:
-        embeddings = get_embedding_provider().embed(
+        embeddings = get_embedding_provider().embed_documents(
             [chunk.content for chunk in chunks_to_index],
         )
         vector_ids = get_document_vector_store().index_chunks(
@@ -377,7 +377,7 @@ def _search_context(
 ) -> list[RagSearchResult]:
     settings = get_settings()
     try:
-        query_embedding = get_embedding_provider().embed([question])[0]
+        query_embedding = get_embedding_provider().embed_query(question)
         return get_document_vector_store().search(
             organization_id=organization_id,
             document_ids=document_ids,
