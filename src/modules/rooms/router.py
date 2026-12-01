@@ -1,10 +1,11 @@
 import uuid
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, WebSocket, status
 
 from src.api.v1.dependencies import CurrentUser, DatabaseSession
-from src.modules.rooms import service
+from src.modules.rooms import board, service
 from src.modules.rooms.schemas import (
+    BoardTicketResponse,
     RoomCandidateListResponse,
     RoomCreateRequest,
     RoomListResponse,
@@ -164,3 +165,21 @@ async def remove_member(
         room_id=room_id,
         user_id=user_id,
     )
+
+
+@router.post("/{room_id}/board/ticket", response_model=BoardTicketResponse)
+async def create_board_ticket(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+) -> BoardTicketResponse:
+    return await service.create_board_ticket(db, current_user=current_user, room_id=room_id)
+
+
+@router.websocket("/{room_id}/ws")
+async def board_socket(
+    websocket: WebSocket,
+    room_id: uuid.UUID,
+    ticket: str | None = None,
+) -> None:
+    await board.handle_board_connection(websocket, room_id, ticket)
