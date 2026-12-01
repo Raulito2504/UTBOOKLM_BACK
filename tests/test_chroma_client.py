@@ -5,6 +5,7 @@ import chromadb
 import pytest
 
 from src.infrastructure.vectorstore import chroma_client
+from src.modules.rag_chat import vector_store
 
 
 class _RecordingClient:
@@ -57,3 +58,46 @@ def _use_settings(monkeypatch, **overrides) -> None:
     values = {"chroma_host": None, "chroma_port": 8001, "chroma_persist_dir": "unused"}
     settings = SimpleNamespace(**(values | overrides))
     monkeypatch.setattr(chroma_client, "get_settings", lambda: settings)
+
+
+@pytest.mark.parametrize(
+    ("embedding_provider", "expected_name"),
+    [
+        ("fake", "documents__fake"),
+        ("openai", "documents__openai__text-embedding-3-small"),
+        ("gemini", "documents__gemini__gemini-embedding-2__768"),
+    ],
+)
+def test_collection_name_identifies_the_embedding_in_use(
+    embedding_provider, expected_name
+) -> None:
+    settings = _embedding_settings(embedding_provider)
+
+    assert chroma_client.embedding_collection_name(settings) == expected_name
+
+
+def test_document_vector_store_uses_the_collection_of_the_embedding_in_use(
+    monkeypatch,
+) -> None:
+    requested = []
+    settings = _embedding_settings("gemini")
+    monkeypatch.setattr(vector_store, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        vector_store,
+        "get_vector_store",
+        lambda **options: requested.append(options["collection_name"]),
+    )
+
+    vector_store.get_document_vector_store()
+
+    assert requested == ["documents__gemini__gemini-embedding-2__768"]
+
+
+def _embedding_settings(embedding_provider: str):
+    return SimpleNamespace(
+        embedding_provider=embedding_provider,
+        embedding_model="text-embedding-3-small",
+        gemini_embedding_model="gemini-embedding-2",
+        gemini_embedding_dimensions=768,
+        vector_store_provider="chroma",
+    )
