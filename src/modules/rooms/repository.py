@@ -22,6 +22,12 @@ class MemberDetail(NamedTuple):
     email: str
 
 
+class Candidate(NamedTuple):
+    user_id: uuid.UUID
+    name: str
+    email: str
+
+
 async def list_visible_rooms(
     db: AsyncSession,
     *,
@@ -133,6 +139,45 @@ def select_member_details() -> Select[tuple[RoomMember, str, str]]:
         User,
         User.id == RoomMember.user_id,
     )
+
+
+async def list_candidates(
+    db: AsyncSession,
+    *,
+    room_id: uuid.UUID,
+    organization_id: uuid.UUID,
+) -> list[Candidate]:
+    is_room_member = (
+        select(RoomMember.id)
+        .where(RoomMember.room_id == room_id, RoomMember.user_id == User.id)
+        .exists()
+    )
+    result = await db.execute(
+        select(User.id, User.name, User.email)
+        .where(
+            User.organization_id == organization_id,
+            User.is_active.is_(True),
+            ~is_room_member,
+        )
+        .order_by(User.name),
+    )
+    return [Candidate(*row) for row in result.all()]
+
+
+async def get_organization_user(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    organization_id: uuid.UUID,
+) -> User | None:
+    result = await db.execute(
+        select(User).where(
+            User.id == user_id,
+            User.organization_id == organization_id,
+            User.is_active.is_(True),
+        ),
+    )
+    return result.scalar_one_or_none()
 
 
 async def create_room(
