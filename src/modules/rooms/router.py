@@ -7,6 +7,9 @@ from src.modules.rooms import service
 from src.modules.rooms.schemas import (
     RoomCreateRequest,
     RoomListResponse,
+    RoomMemberListResponse,
+    RoomMemberResponse,
+    RoomMemberUpdateRequest,
     RoomResponse,
     RoomUpdateRequest,
 )
@@ -80,3 +83,54 @@ async def delete_room(
     room_id: uuid.UUID,
 ) -> None:
     await service.delete_room(db, current_user=current_user, room_id=room_id)
+
+
+@router.get("/{room_id}/members", response_model=RoomMemberListResponse)
+async def list_members(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+) -> RoomMemberListResponse:
+    return await service.list_members(db, current_user=current_user, room_id=room_id)
+
+
+# Declared before "/members/{user_id}" so "me" is not parsed as a user id.
+@router.delete("/{room_id}/members/me", status_code=status.HTTP_204_NO_CONTENT)
+async def leave_room(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+) -> None:
+    return await service.leave_room(db, current_user=current_user, room_id=room_id)
+
+
+@router.patch("/{room_id}/members/{user_id}", response_model=RoomMemberResponse)
+async def update_member_role(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+    user_id: uuid.UUID,
+    request: RoomMemberUpdateRequest,
+) -> RoomMemberResponse:
+    return await service.update_member_role(
+        db,
+        current_user=current_user,
+        room_id=room_id,
+        user_id=user_id,
+        request=request,
+    )
+
+
+@router.delete("/{room_id}/members/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_member(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> None:
+    return await service.remove_member(
+        db,
+        current_user=current_user,
+        room_id=room_id,
+        user_id=user_id,
+    )
