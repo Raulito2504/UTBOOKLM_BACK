@@ -2,7 +2,7 @@ import uuid
 
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models import Document, DocumentChunk, DocumentStatus, IngestionJob, JobStatus
@@ -76,6 +76,17 @@ async def list_documents_by_organization(
         .order_by(Document.created_at.desc())
         .limit(limit)
         .offset(offset),
+    )
+    return list(result.scalars().all())
+
+
+async def list_documents_by_status(
+    db: AsyncSession,
+    *,
+    status: DocumentStatus,
+) -> list[Document]:
+    result = await db.execute(
+        select(Document).where(Document.status == status).order_by(Document.created_at),
     )
     return list(result.scalars().all())
 
@@ -217,6 +228,11 @@ async def update_document_chunk_vector_id(
     chunk.vector_id = vector_id
     await db.flush()
     return chunk
+
+
+async def clear_all_chunk_vector_ids(db: AsyncSession) -> None:
+    await db.execute(update(DocumentChunk).values(vector_id=None))
+    await db.flush()
 
 
 async def delete_document_chunks(

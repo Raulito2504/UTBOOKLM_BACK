@@ -2,7 +2,10 @@ import uuid
 from dataclasses import dataclass
 
 from src.core.config import get_settings
-from src.infrastructure.vectorstore.chroma_client import get_vector_store
+from src.infrastructure.vectorstore.chroma_client import (
+    embedding_collection_name,
+    get_vector_store,
+)
 from src.models import DocumentChunk
 
 
@@ -125,7 +128,9 @@ class DocumentVectorStore:
 
 
 def get_document_vector_store() -> DocumentVectorStore:
-    return DocumentVectorStore(collection_name="documents")
+    return DocumentVectorStore(
+        collection_name=embedding_collection_name(get_settings()),
+    )
 
 
 def _build_where_filter(

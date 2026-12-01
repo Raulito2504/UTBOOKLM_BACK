@@ -74,5 +74,18 @@ class VectorStoreClient:
             collection.delete(ids=ids)
 
 
+def embedding_collection_name(settings: Any) -> str:
+    # Vectors of different models or dimensions must never share a collection.
+    provider = settings.embedding_provider.lower()
+    if provider == "openai":
+        return f"documents__openai__{settings.embedding_model}"
+    if provider == "gemini":
+        return (
+            f"documents__gemini__{settings.gemini_embedding_model}"
+            f"__{settings.gemini_embedding_dimensions}"
+        )
+    return f"documents__{provider}"
+
+
 def get_vector_store(collection_name: str = "documents") -> VectorStoreClient:
     return VectorStoreClient(collection_name=collection_name)
