@@ -5,8 +5,10 @@ from fastapi import APIRouter, status
 from src.api.v1.dependencies import CurrentUser, DatabaseSession
 from src.modules.rooms import service
 from src.modules.rooms.schemas import (
+    RoomCandidateListResponse,
     RoomCreateRequest,
     RoomListResponse,
+    RoomMemberAddRequest,
     RoomMemberListResponse,
     RoomMemberResponse,
     RoomMemberUpdateRequest,
@@ -92,6 +94,34 @@ async def list_members(
     room_id: uuid.UUID,
 ) -> RoomMemberListResponse:
     return await service.list_members(db, current_user=current_user, room_id=room_id)
+
+
+@router.get("/{room_id}/candidates", response_model=RoomCandidateListResponse)
+async def list_candidates(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+) -> RoomCandidateListResponse:
+    return await service.list_candidates(db, current_user=current_user, room_id=room_id)
+
+
+@router.post(
+    "/{room_id}/members",
+    response_model=RoomMemberResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_member(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    room_id: uuid.UUID,
+    request: RoomMemberAddRequest,
+) -> RoomMemberResponse:
+    return await service.add_member(
+        db,
+        current_user=current_user,
+        room_id=room_id,
+        request=request,
+    )
 
 
 # Declared before "/members/{user_id}" so "me" is not parsed as a user id.

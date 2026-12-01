@@ -8,8 +8,11 @@ from src.core.exceptions import AppError
 from src.models import RoomMember, RoomRole, RoomVisibility, StudyRoom, User
 from src.modules.rooms import repository
 from src.modules.rooms.schemas import (
+    RoomCandidateListResponse,
+    RoomCandidateResponse,
     RoomCreateRequest,
     RoomListResponse,
+    RoomMemberAddRequest,
     RoomMemberListResponse,
     RoomMemberResponse,
     RoomMemberUpdateRequest,
@@ -102,11 +105,7 @@ async def join_room(
     if visible.membership is not None:
         return build_room_response(visible.room, member_count=member_count, role=visible.role)
     if member_count >= MAX_ROOM_MEMBERS:
-        raise AppError(
-            status_code=status.HTTP_409_CONFLICT,
-            error_code="room_full",
-            message="Room has reached its member limit",
-        )
+        raise room_full()
     joined_role = visible.room.join_role
     await repository.add_member(
         db,
@@ -165,6 +164,45 @@ async def list_members(
     return RoomMemberListResponse(items=items, total=len(items))
 
 
+async def list_candidates(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+) -> RoomCandidateListResponse:
+    visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
+    ensure_owner(visible, current_user, action="see candidates for")
+    candidates = await repository.list_candidates(
+        db,
+        room_id=room_id,
+        organization_id=current_user.organization_id,
+    )
+    items = [build_candidate_response(candidate) for candidate in candidates]
+    return RoomCandidateListResponse(items=items, total=len(items))
+
+
+async def add_member(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+    request: RoomMemberAddRequest,
+) -> RoomMemberResponse:
+    visible = await load_visible_room(db, current_user=current_user, room_id=room_id)
+    ensure_owner(visible, current_user, action="add members to")
+    await ensure_user_can_be_added(
+        db,
+        current_user=current_user,
+        room_id=room_id,
+        user_id=request.user_id,
+    )
+    await repository.add_member(db, room_id=room_id, user_id=request.user_id, role=request.role)
+    await db.commit()
+    # Read after the commit: joined_at is assigned by the database.
+    detail = await repository.get_member_detail(db, room_id=room_id, user_id=request.user_id)
+    return build_member_response(detail)
+
+
 async def update_member_role(
     db: AsyncSession,
     *,
@@ -215,6 +253,26 @@ async def leave_room(
         raise owner_cannot_leave()
     await repository.remove_member(db, membership=visible.membership)
     await db.commit()
+
+
+async def ensure_user_can_be_added(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    room_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> None:
+    organization_user = await repository.get_organization_user(
+        db,
+        user_id=user_id,
+        organization_id=current_user.organization_id,
+    )
+    if organization_user is None:
+        raise user_not_found()
+    if await repository.get_membership(db, room_id=room_id, user_id=user_id) is not None:
+        raise already_room_member()
+    if await repository.count_members(db, room_id=room_id) >= MAX_ROOM_MEMBERS:
+        raise room_full()
 
 
 async def load_manageable_member(
@@ -301,11 +359,43 @@ def build_member_response(detail: repository.MemberDetail) -> RoomMemberResponse
     )
 
 
+def build_candidate_response(candidate: repository.Candidate) -> RoomCandidateResponse:
+    return RoomCandidateResponse(
+        user_id=candidate.user_id,
+        name=candidate.name,
+        email=candidate.email,
+    )
+
+
 def room_not_found() -> AppError:
     return AppError(
         status_code=status.HTTP_404_NOT_FOUND,
         error_code="room_not_found",
         message="Room not found",
+    )
+
+
+def room_full() -> AppError:
+    return AppError(
+        status_code=status.HTTP_409_CONFLICT,
+        error_code="room_full",
+        message="Room has reached its member limit",
+    )
+
+
+def user_not_found() -> AppError:
+    return AppError(
+        status_code=status.HTTP_404_NOT_FOUND,
+        error_code="user_not_found",
+        message="User not found",
+    )
+
+
+def already_room_member() -> AppError:
+    return AppError(
+        status_code=status.HTTP_409_CONFLICT,
+        error_code="already_room_member",
+        message="User is already a member of the room",
     )
 
 

@@ -58,6 +58,13 @@ class RoomListResponse(BaseModel):
     total: int
 
 
+class RoomMemberAddRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID
+    role: AssignableRoomRole
+
+
 class RoomMemberUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -74,4 +81,15 @@ class RoomMemberResponse(BaseModel):
 
 class RoomMemberListResponse(BaseModel):
     items: list[RoomMemberResponse]
+    total: int
+
+
+class RoomCandidateResponse(BaseModel):
+    user_id: UUID
+    name: str
+    email: str
+
+
+class RoomCandidateListResponse(BaseModel):
+    items: list[RoomCandidateResponse]
     total: int
