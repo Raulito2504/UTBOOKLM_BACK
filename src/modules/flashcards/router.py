@@ -54,6 +54,12 @@ async def generate_flashcards(
         )
         await db.commit()
         await db.refresh(deck)
+    except service.NotebookNotFoundError:
+        await db.rollback()
+        raise _notebook_not_found_error() from None
+    except service.DocumentNotInNotebookError:
+        await db.rollback()
+        raise _document_not_in_notebook_error() from None
     except service.DocumentNotFoundError:
         await db.rollback()
         raise _document_not_found_error() from None
@@ -75,10 +81,12 @@ async def list_decks(
     db: DatabaseSession,
     current_user: CurrentUser,
     pagination: Annotated[dict[str, int], Depends(pagination_params)],
+    notebook_id: UUID | None = None,
 ) -> list[FlashcardDeckResponse]:
     decks = await service.list_decks(
         db,
         current_user=current_user,
+        notebook_id=notebook_id,
         limit=pagination["limit"],
         offset=pagination["offset"],
     )
@@ -170,6 +178,12 @@ async def generate_quiz(
         )
         await db.commit()
         await db.refresh(quiz)
+    except service.NotebookNotFoundError:
+        await db.rollback()
+        raise _notebook_not_found_error() from None
+    except service.DocumentNotInNotebookError:
+        await db.rollback()
+        raise _document_not_in_notebook_error() from None
     except service.DocumentNotFoundError:
         await db.rollback()
         raise _document_not_found_error() from None
@@ -191,10 +205,12 @@ async def list_quizzes(
     db: DatabaseSession,
     current_user: CurrentUser,
     pagination: Annotated[dict[str, int], Depends(pagination_params)],
+    notebook_id: UUID | None = None,
 ) -> list[QuizResponse]:
     quizzes = await service.list_quizzes(
         db,
         current_user=current_user,
+        notebook_id=notebook_id,
         limit=pagination["limit"],
         offset=pagination["offset"],
     )
@@ -310,6 +326,22 @@ async def get_quiz_results(
     except service.QuizNotFoundError:
         raise _quiz_not_found_error() from None
     return [QuizAttemptResponse.model_validate(attempt) for attempt in attempts]
+
+
+def _notebook_not_found_error() -> AppError:
+    return AppError(
+        status_code=status.HTTP_404_NOT_FOUND,
+        error_code="notebook_not_found",
+        message="Notebook not found",
+    )
+
+
+def _document_not_in_notebook_error() -> AppError:
+    return AppError(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        error_code="document_not_in_notebook",
+        message="Document is not a source of this notebook",
+    )
 
 
 def _document_not_found_error() -> AppError:
