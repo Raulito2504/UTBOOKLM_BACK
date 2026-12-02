@@ -269,16 +269,20 @@ async def create_user_message_and_answer(
         document_ids=chat.document_ids,
         question=question,
     )
-    if not search_results:
+    fragments = _select_fragments_that_fit(search_results)
+    if not fragments:
         raise RagContextEmptyError
 
-    prompt = _build_prompt(question=question, search_results=search_results)
+    prompt = _build_prompt(question=question, fragments=fragments)
     try:
         llm_response = get_llm_provider().complete(prompt)
     except (ProviderConfigurationError, ProviderRequestError) as exc:
         raise RagDependencyError(str(exc)) from exc
 
-    source_responses = [_source_response(result) for result in search_results]
+    source_responses = [
+        _source_response(result, number=number)
+        for number, result in enumerate(fragments, start=1)
+    ]
     sources_payload = {
         "items": [source.model_dump(mode="json") for source in source_responses],
     }
@@ -392,28 +396,34 @@ def _search_context(
         raise RagDependencyError(str(exc)) from exc
 
 
-def _build_prompt(*, question: str, search_results: list[RagSearchResult]) -> str:
-    settings = get_settings()
-    context_parts: list[str] = []
+def _select_fragments_that_fit(
+    search_results: list[RagSearchResult],
+) -> list[RagSearchResult]:
+    max_chars = get_settings().rag_max_context_chars
+    selected: list[RagSearchResult] = []
     current_length = 0
-    for result in search_results:
-        source_header = (
-            f"[document_id={result.document_id} "
-            f"chunk_id={result.chunk_id} page={result.page_number}]"
-        )
-        text = f"{source_header}\n{result.content}"
-        if current_length + len(text) > settings.rag_max_context_chars:
+    for number, result in enumerate(search_results, start=1):
+        current_length += len(_fragment_text(number, result))
+        if current_length > max_chars:
             break
-        context_parts.append(text)
-        current_length += len(text)
+        selected.append(result)
+    return selected
 
-    context = "\n\n---\n\n".join(context_parts)
+
+def _build_prompt(*, question: str, fragments: list[RagSearchResult]) -> str:
+    context = "\n\n---\n\n".join(
+        _fragment_text(number, result)
+        for number, result in enumerate(fragments, start=1)
+    )
     return (
         "Eres el asistente de estudio de UTBookLM.\n"
         "Responde solo con la informacion encontrada en el contexto.\n"
         "Si el contexto no contiene la respuesta, di que no tienes suficiente "
         "informacion.\n"
         "No inventes fuentes, paginas ni datos.\n"
+        "Cita cada afirmacion con el numero del fragmento entre corchetes, "
+        "justo despues de ella, por ejemplo [1] o [1][3].\n"
+        "Usa solo los numeros de los fragmentos que aparecen en el contexto.\n"
         "Usa un tono claro y util para estudiantes.\n\n"
         f"Contexto:\n{context}\n\n"
         f"Pregunta:\n{question}\n\n"
@@ -421,9 +431,15 @@ def _build_prompt(*, question: str, search_results: list[RagSearchResult]) -> st
     )
 
 
-def _source_response(result: RagSearchResult) -> RagSourceResponse:
+def _fragment_text(number: int, result: RagSearchResult) -> str:
+    page = f" (página {result.page_number})" if result.page_number is not None else ""
+    return f"[{number}]{page}\n{result.content}"
+
+
+def _source_response(result: RagSearchResult, *, number: int) -> RagSourceResponse:
     preview = " ".join(result.content.split())[:280]
     return RagSourceResponse(
+        number=number,
         document_id=result.document_id,
         chunk_id=result.chunk_id,
         page_number=result.page_number,
