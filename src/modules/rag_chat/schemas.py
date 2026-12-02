@@ -30,6 +30,7 @@ class ChatResponse(BaseModel):
 
 
 class RagSourceResponse(BaseModel):
+    number: int
     document_id: UUID
     chunk_id: UUID
     page_number: int | None = None
