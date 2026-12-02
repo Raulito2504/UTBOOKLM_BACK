@@ -13,10 +13,6 @@ class FlashcardDraft(BaseModel):
     difficulty: FlashcardDifficulty = FlashcardDifficulty.MEDIUM
 
 
-class FlashcardPayload(BaseModel):
-    flashcards: list[FlashcardDraft] = Field(..., min_length=1)
-
-
 class FlashcardGenerateRequest(BaseModel):
     document_ids: list[UUID] = Field(..., min_length=1, max_length=10)
     notebook_id: UUID | None = None
@@ -61,6 +57,10 @@ class FlashcardReviewResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# The model writes in Spanish and sometimes answers "Verdadero" / "Falso".
+TRUE_FALSE_ANSWERS = {"true": "true", "false": "false", "verdadero": "true", "falso": "false"}
+
+
 class ExamQuestionDraft(BaseModel):
     question_type: ExamQuestionType
     prompt: str = Field(..., min_length=1)
@@ -76,17 +76,13 @@ class ExamQuestionDraft(BaseModel):
             if self.correct_answer not in self.options:
                 raise ValueError("multiple_choice correct_answer must match an option")
         if self.question_type == ExamQuestionType.TRUE_FALSE:
-            normalized = (self.correct_answer or "").lower()
-            if normalized not in {"true", "false"}:
+            normalized = TRUE_FALSE_ANSWERS.get((self.correct_answer or "").strip().lower())
+            if normalized is None:
                 raise ValueError("true_false correct_answer must be true or false")
             self.correct_answer = normalized
         if self.question_type == ExamQuestionType.OPEN and not self.correct_answer:
             raise ValueError("open questions require an expected answer or rubric")
         return self
-
-
-class QuizPayload(BaseModel):
-    questions: list[ExamQuestionDraft] = Field(..., min_length=1)
 
 
 class QuizGenerateRequest(BaseModel):

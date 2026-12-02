@@ -1,8 +1,8 @@
 import json
 import uuid
-from typing import Any
+from typing import Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import get_settings
@@ -22,18 +22,15 @@ from src.models import (
 from src.modules.dashboard import service as dashboard_service
 from src.modules.documents import repository as documents_repository
 from src.modules.flashcards import repository
-from src.modules.flashcards.schemas import (
-    ExamQuestionDraft,
-    FlashcardDraft,
-    FlashcardPayload,
-    QuizPayload,
-)
+from src.modules.flashcards.schemas import ExamQuestionDraft, FlashcardDraft
 from src.modules.rag_chat import service as rag_service
 from src.modules.rag_chat.llm_provider import (
     ProviderConfigurationError,
     ProviderRequestError,
     get_llm_provider,
 )
+
+DraftT = TypeVar("DraftT", bound=BaseModel)
 
 
 class NotebookNotFoundError(Exception):
@@ -76,6 +73,64 @@ class QuizQuestionNotFoundError(Exception):
     pass
 
 
+# Gemini follows these through structured output. It ignores bounds such as minLength, so every item is still
+# validated on arrival (`_valid_drafts`); references ($ref, $defs) are avoided because support for them is limited.
+FLASHCARDS_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "flashcards": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "answer": {"type": "string"},
+                    "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]},
+                },
+                "required": ["question", "answer", "difficulty"],
+            },
+        },
+    },
+    "required": ["flashcards"],
+}
+
+QUESTION_EXAMPLES = {
+    "multiple_choice": (
+        '{"question_type":"multiple_choice","prompt":"...",'
+        '"options":{"A":"...","B":"...","C":"...","D":"..."},'
+        '"correct_answer":"A","explanation":"..."}'
+    ),
+    "true_false": '{"question_type":"true_false","prompt":"...","correct_answer":"true","explanation":"..."}',
+    "open": '{"question_type":"open","prompt":"...","correct_answer":"...","explanation":"..."}',
+}
+
+
+def quiz_response_schema(question_types: list[str]) -> dict[str, Any]:
+    """The quiz shape, with `question_type` limited to the requested types."""
+    return {
+        "type": "object",
+        "properties": {
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "question_type": {"type": "string", "enum": question_types},
+                        "prompt": {"type": "string"},
+                        "options": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+                        "correct_answer": {"type": "string"},
+                        "explanation": {"type": "string"},
+                    },
+                    "required": ["question_type", "prompt", "correct_answer", "explanation"],
+                },
+            },
+        },
+        "required": ["questions"],
+    }
+
+
 async def generate_flashcards(
     db: AsyncSession,
     *,
@@ -103,14 +158,8 @@ async def generate_flashcards(
         count=count,
         difficulty=difficulty,
     )
-    payload = _generate_json_payload(prompt)
-    try:
-        generated = FlashcardPayload.model_validate(payload)
-    except ValidationError as exc:
-        raise GeneratedPayloadInvalidError(str(exc)) from exc
-
-    cards = generated.flashcards[:count]
-    cards = validate_flashcards(cards)
+    payload = _generate_json_payload(prompt, response_schema=FLASHCARDS_RESPONSE_SCHEMA)
+    cards = validate_flashcards(_valid_drafts(payload, "flashcards", FlashcardDraft)[:count])
     deck = await repository.create_deck(
         db,
         user_id=current_user.id,
@@ -242,13 +291,13 @@ async def generate_quiz(
         question_count=question_count,
         question_types=[str(item.value) for item in question_types],
     )
-    payload = _generate_json_payload(prompt)
-    try:
-        generated = QuizPayload.model_validate(payload)
-    except ValidationError as exc:
-        raise GeneratedPayloadInvalidError(str(exc)) from exc
+    payload = _generate_json_payload(
+        prompt,
+        response_schema=quiz_response_schema([str(item.value) for item in question_types]),
+    )
+    drafts = _valid_drafts(payload, "questions", ExamQuestionDraft)
 
-    questions = validate_exam_questions(generated.questions[:question_count])
+    questions = validate_exam_questions(drafts[:question_count])
     exam = await repository.create_exam(
         db,
         user_id=current_user.id,
@@ -513,18 +562,18 @@ def _build_quiz_prompt(
         "Devuelve exclusivamente JSON valido, sin markdown.\n"
         "No inventes datos que no aparezcan en el contexto.\n"
         f"Genera exactamente {question_count} preguntas.\n"
-        f"Tipos permitidos: {', '.join(question_types)}.\n\n"
-        "Formato:\n"
-        '{"questions":[{"question_type":"multiple_choice","prompt":"...",'
-        '"options":{"A":"...","B":"...","C":"...","D":"..."},'
-        '"correct_answer":"A","explanation":"..."}]}\n\n'
+        f"Tipos permitidos: {', '.join(question_types)}.\n"
+        'En true_false, correct_answer es exactamente "true" o "false".\n'
+        "En open, correct_answer es la respuesta esperada.\n\n"
+        "Formato (un ejemplo por tipo):\n"
+        f'{{"questions":[{",".join(QUESTION_EXAMPLES[kind] for kind in question_types)}]}}\n\n'
         f"Contexto:\n{context}"
     )
 
 
-def _generate_json_payload(prompt: str) -> dict[str, Any]:
+def _generate_json_payload(prompt: str, *, response_schema: dict[str, Any]) -> dict[str, Any]:
     try:
-        response = get_llm_provider().complete(prompt)
+        response = get_llm_provider().complete(prompt, response_schema=response_schema)
     except (ProviderConfigurationError, ProviderRequestError) as exc:
         raise GenerationDependencyError(str(exc)) from exc
 
@@ -534,6 +583,20 @@ def _generate_json_payload(prompt: str) -> dict[str, Any]:
         raise GeneratedPayloadInvalidError(
             "Generated response is not valid JSON",
         ) from exc
+
+
+def _valid_drafts(payload: dict[str, Any], key: str, draft_model: type[DraftT]) -> list[DraftT]:
+    """The items under `key` that pass validation; one broken item no longer discards the rest."""
+    items = payload.get(key) if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        raise GeneratedPayloadInvalidError(f"Generated response has no {key} list")
+    drafts: list[DraftT] = []
+    for item in items:
+        try:
+            drafts.append(draft_model.model_validate(item))
+        except ValidationError:
+            continue
+    return drafts
 
 
 def _extract_json(content: str) -> str:

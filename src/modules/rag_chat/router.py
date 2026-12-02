@@ -265,7 +265,7 @@ def _document_not_ready_error() -> AppError:
 
 def _document_limit_error() -> AppError:
     return AppError(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         error_code="document_limit_exceeded",
         message="Too many documents for a single chat",
     )

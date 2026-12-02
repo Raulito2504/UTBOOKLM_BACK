@@ -38,8 +38,8 @@ class EmbeddingProvider(Protocol):
 
 
 class LlmProvider(Protocol):
-    def complete(self, prompt: str) -> LlmResponse:
-        pass
+    def complete(self, prompt: str, *, response_schema: dict | None = None) -> LlmResponse:
+        """`response_schema`, a JSON Schema, asks for JSON that follows it when the provider supports it."""
 
 
 class FakeEmbeddingProvider:
@@ -51,7 +51,7 @@ class FakeEmbeddingProvider:
 
 
 class FakeLlmProvider:
-    def complete(self, prompt: str) -> LlmResponse:
+    def complete(self, prompt: str, *, response_schema: dict | None = None) -> LlmResponse:
         if '"flashcards"' in prompt:
             count = _extract_requested_count(prompt, default=1)
             cards = [
@@ -142,7 +142,7 @@ class OpenAILlmProvider:
         self.model = model
         self.timeout_seconds = timeout_seconds
 
-    def complete(self, prompt: str) -> LlmResponse:
+    def complete(self, prompt: str, *, response_schema: dict | None = None) -> LlmResponse:
         try:
             response = httpx.post(
                 "https://api.openai.com/v1/responses",
@@ -250,11 +250,17 @@ class GeminiLlmProvider:
         self.model = model
         self.timeout_seconds = timeout_seconds
 
-    def complete(self, prompt: str) -> LlmResponse:
+    def complete(self, prompt: str, *, response_schema: dict | None = None) -> LlmResponse:
+        body: dict = {"contents": [{"parts": [{"text": prompt}]}]}
+        if response_schema is not None:
+            body["generationConfig"] = {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": response_schema,
+            }
         payload = _post_to_gemini(
             api_key=self.api_key,
             path=f"models/{self.model}:generateContent",
-            body={"contents": [{"parts": [{"text": prompt}]}]},
+            body=body,
             timeout_seconds=self.timeout_seconds,
             failure="Gemini generation request failed",
         )
