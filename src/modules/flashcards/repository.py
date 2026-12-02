@@ -41,15 +41,15 @@ async def list_decks_by_user(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
+    notebook_id: uuid.UUID | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> list[FlashcardDeck]:
+    statement = select(FlashcardDeck).where(FlashcardDeck.user_id == user_id)
+    if notebook_id is not None:
+        statement = statement.where(FlashcardDeck.notebook_id == notebook_id)
     result = await db.execute(
-        select(FlashcardDeck)
-        .where(FlashcardDeck.user_id == user_id)
-        .order_by(FlashcardDeck.created_at.desc())
-        .limit(limit)
-        .offset(offset),
+        statement.order_by(FlashcardDeck.created_at.desc()).limit(limit).offset(offset),
     )
     return list(result.scalars().all())
 
@@ -176,15 +176,15 @@ async def list_exams_by_user(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
+    notebook_id: uuid.UUID | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> list[Exam]:
+    statement = select(Exam).where(Exam.user_id == user_id)
+    if notebook_id is not None:
+        statement = statement.where(Exam.notebook_id == notebook_id)
     result = await db.execute(
-        select(Exam)
-        .where(Exam.user_id == user_id)
-        .order_by(Exam.created_at.desc())
-        .limit(limit)
-        .offset(offset),
+        statement.order_by(Exam.created_at.desc()).limit(limit).offset(offset),
     )
     return list(result.scalars().all())
 

@@ -28,11 +28,20 @@ from src.modules.flashcards.schemas import (
     FlashcardPayload,
     QuizPayload,
 )
+from src.modules.rag_chat import service as rag_service
 from src.modules.rag_chat.llm_provider import (
     ProviderConfigurationError,
     ProviderRequestError,
     get_llm_provider,
 )
+
+
+class NotebookNotFoundError(Exception):
+    pass
+
+
+class DocumentNotInNotebookError(Exception):
+    pass
 
 
 class DocumentNotFoundError(Exception):
@@ -77,6 +86,12 @@ async def generate_flashcards(
     difficulty: FlashcardDifficulty,
     deck_name: str | None = None,
 ) -> FlashcardDeck:
+    await _validate_notebook_sources(
+        db,
+        current_user=current_user,
+        notebook_id=notebook_id,
+        document_ids=document_ids,
+    )
     documents = await _validate_documents(
         db,
         current_user=current_user,
@@ -131,12 +146,14 @@ async def list_decks(
     db: AsyncSession,
     *,
     current_user: User,
+    notebook_id: uuid.UUID | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> list[FlashcardDeck]:
     return await repository.list_decks_by_user(
         db,
         user_id=current_user.id,
+        notebook_id=notebook_id,
         limit=limit,
         offset=offset,
     )
@@ -208,6 +225,12 @@ async def generate_quiz(
     question_count: int,
     question_types: list[ExamQuestionType],
 ) -> Exam:
+    await _validate_notebook_sources(
+        db,
+        current_user=current_user,
+        notebook_id=notebook_id,
+        document_ids=document_ids,
+    )
     documents = await _validate_documents(
         db,
         current_user=current_user,
@@ -262,12 +285,14 @@ async def list_quizzes(
     db: AsyncSession,
     *,
     current_user: User,
+    notebook_id: uuid.UUID | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> list[Exam]:
     return await repository.list_exams_by_user(
         db,
         user_id=current_user.id,
+        notebook_id=notebook_id,
         limit=limit,
         offset=offset,
     )
@@ -382,6 +407,28 @@ def validate_exam_questions(items: list[ExamQuestionDraft]) -> list[ExamQuestion
     if not items:
         raise GeneratedPayloadInvalidError("No quiz questions were generated")
     return items
+
+
+async def _validate_notebook_sources(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    notebook_id: uuid.UUID | None,
+    document_ids: list[uuid.UUID],
+) -> None:
+    if notebook_id is None:
+        return
+    try:
+        notebook = await rag_service.get_chat(
+            db,
+            current_user=current_user,
+            chat_id=notebook_id,
+        )
+    except rag_service.ChatNotFoundError:
+        raise NotebookNotFoundError from None
+    sources = set(notebook.document_ids or [])
+    if not sources.issuperset(document_ids):
+        raise DocumentNotInNotebookError
 
 
 async def _validate_documents(
