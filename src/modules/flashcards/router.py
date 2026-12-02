@@ -370,7 +370,7 @@ def _generation_failed_error() -> AppError:
 
 def _generated_payload_invalid_error(message: str) -> AppError:
     return AppError(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         error_code="generated_payload_invalid",
         message=message or "Generated payload is invalid",
     )
