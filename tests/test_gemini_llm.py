@@ -64,3 +64,15 @@ def test_http_status_error_reports_the_status_code_without_the_key(
 
     assert "429" in str(error.value)
     assert API_KEY not in str(error.value)
+
+
+def test_a_response_schema_asks_gemini_for_json_matching_it(monkeypatch) -> None:
+    calls = install_fake_post(monkeypatch, lambda call: ANSWER)
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
+
+    _provider().complete("What is a vector?", response_schema=schema)
+
+    assert calls[0].json["generationConfig"] == {
+        "responseMimeType": "application/json",
+        "responseJsonSchema": schema,
+    }

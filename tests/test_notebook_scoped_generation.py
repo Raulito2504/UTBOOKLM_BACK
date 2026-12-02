@@ -60,9 +60,9 @@ class RecordingLlmProvider(FakeLlmProvider):
     def __init__(self) -> None:
         self.prompts: list[str] = []
 
-    def complete(self, prompt: str):
+    def complete(self, prompt: str, *, response_schema: dict | None = None):
         self.prompts.append(prompt)
-        return super().complete(prompt)
+        return super().complete(prompt, response_schema=response_schema)
 
 
 class StudyWorld:
