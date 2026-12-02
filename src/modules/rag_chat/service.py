@@ -249,13 +249,18 @@ async def create_user_message_and_answer(
         question = question[: settings.rag_max_question_chars]
 
     chat = await get_chat(db, current_user=current_user, chat_id=chat_id)
-    if not chat.document_ids:
+    source_ids = await _ready_source_ids(
+        db,
+        current_user=current_user,
+        document_ids=chat.document_ids or [],
+    )
+    if not source_ids:
         raise RagContextEmptyError
 
     await _ensure_chat_documents_indexed(
         db,
         current_user=current_user,
-        document_ids=chat.document_ids,
+        document_ids=source_ids,
     )
 
     user_message = await repository.create_chat_message(
@@ -266,7 +271,7 @@ async def create_user_message_and_answer(
     )
     search_results = _search_context(
         organization_id=current_user.organization_id,
-        document_ids=chat.document_ids,
+        document_ids=source_ids,
         question=question,
     )
     fragments = _select_fragments_that_fit(search_results)
@@ -336,7 +341,7 @@ async def _validate_documents(
 
     documents: list[Document] = []
     for document_id in document_ids:
-        document = await _get_ready_document(
+        document = await _get_attachable_document(
             db,
             current_user=current_user,
             document_id=document_id,
@@ -351,6 +356,36 @@ async def _get_ready_document(
     current_user: User,
     document_id: uuid.UUID,
 ) -> Document:
+    return await _get_document_in_status(
+        db,
+        current_user=current_user,
+        document_id=document_id,
+        accepted_statuses={DocumentStatus.READY},
+    )
+
+
+async def _get_attachable_document(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    document_id: uuid.UUID,
+) -> Document:
+    # A processing document may join a notebook: it only answers once ready.
+    return await _get_document_in_status(
+        db,
+        current_user=current_user,
+        document_id=document_id,
+        accepted_statuses={DocumentStatus.READY, DocumentStatus.PROCESSING},
+    )
+
+
+async def _get_document_in_status(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    document_id: uuid.UUID,
+    accepted_statuses: set[DocumentStatus],
+) -> Document:
     document = await documents_repository.get_document_by_organization(
         db,
         document_id=document_id,
@@ -358,9 +393,27 @@ async def _get_ready_document(
     )
     if document is None:
         raise DocumentNotFoundError
-    if document.status != DocumentStatus.READY:
+    if document.status not in accepted_statuses:
         raise DocumentNotReadyError
     return document
+
+
+async def _ready_source_ids(
+    db: AsyncSession,
+    *,
+    current_user: User,
+    document_ids: list[uuid.UUID],
+) -> list[uuid.UUID]:
+    ready_ids: list[uuid.UUID] = []
+    for document_id in document_ids:
+        document = await documents_repository.get_document_by_organization(
+            db,
+            document_id=document_id,
+            organization_id=current_user.organization_id,
+        )
+        if document is not None and document.status == DocumentStatus.READY:
+            ready_ids.append(document_id)
+    return ready_ids
 
 
 async def _ensure_chat_documents_indexed(
